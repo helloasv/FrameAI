@@ -212,6 +212,8 @@ class CheckoutSandboxTests(unittest.TestCase):
                 after_payment = self.ledger.snapshot(receipt["orderId"])["balances"]
                 self.assertEqual(after_payment, {"merchant_available": before["merchant_available"] + amount,
                                                  "card": before["card"]})
+                self.cli("paylink", receipt["orderId"], str(amount), "https://qr.alipay.com/synthetic_" + service)
+                self.cli("paid", receipt["orderId"], str(amount))
                 self.assertEqual(self.cli("update", receipt["orderId"], "confirmed")["status"], "confirmed")
                 self.assertEqual(self.ledger.fulfil(receipt["orderId"]), {"state": "delivered"})
                 snapshot = self.ledger.snapshot(receipt["orderId"])

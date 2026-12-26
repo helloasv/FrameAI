@@ -1,5 +1,11 @@
 import { beforeEach, afterEach, vi, expect, it } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { FrameHome } from "./FrameHome";
 import { titles } from "../../../website/app.js";
 
@@ -147,5 +153,101 @@ it("submits the displayed price through the desktop bridge and keeps the receipt
     },
   ]);
   expect(mock.invoke).toHaveBeenCalledTimes(2);
+  expect(mock.visit).not.toHaveBeenCalled();
+});
+
+const orderId = "50000000-1111-4123-8abc-000000000000";
+const paymentUrl = "https://qr.alipay.com/synthetic_123-ABC";
+function mockStatus(payment: string | null = paymentUrl) {
+  const original = mock.invoke.getMockImplementation()!;
+  mock.invoke.mockImplementation(async (command, args) => {
+    if (command !== "frame_shop_status") return original(command, args);
+    const action = args.input.action;
+    return {
+      status: 200,
+      body: {
+        orderId,
+        service: "chatgpt-plus",
+        price: 150,
+        stage: action === "reported" ? "reported" : "awaiting_payment",
+        paymentUrl: action === "reported" ? null : payment,
+        contact: { kind: "email", value: "support@example.invalid" },
+        supportRequested: action === "support",
+      },
+    };
+  });
+}
+
+it("looks up a newly submitted order and opens payment only on an explicit click", async () => {
+  mockStatus();
+  const view = render(<FrameHome tab="store" onTabChange={vi.fn()} />);
+  fireEvent.click(
+    await screen.findByRole("button", {
+      name: /^ChatGPT Plus · 1 个月 .*询价$/,
+    }),
+  );
+  const purchase = screen.getByRole("dialog");
+  fireEvent.change(within(purchase).getByRole("textbox"), {
+    target: { value: "client@example.invalid" },
+  });
+  fireEvent.click(within(purchase).getByRole("checkbox"));
+  fireEvent.submit(view.container.querySelector(".ms-order")!);
+  fireEvent.click(
+    await screen.findByRole("button", { name: "查看订单与付款" }),
+  );
+  const pay = await screen.findByRole("button", { name: "进入支付宝付款" });
+  expect(mock.invoke).toHaveBeenLastCalledWith("frame_shop_status", {
+    input: { orderId, email: "client@example.invalid", action: "read" },
+  });
+  expect(mock.visit).not.toHaveBeenCalled();
+  fireEvent.click(pay);
+  await waitFor(() => expect(mock.visit).toHaveBeenCalledWith(paymentUrl));
+  expect(mock.visit).toHaveBeenCalledTimes(1);
+
+  fireEvent.click(screen.getByRole("button", { name: "请求人工客服" }));
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "请求人工客服" })).toBeDisabled(),
+  );
+  expect(mock.invoke).toHaveBeenLastCalledWith("frame_shop_status", {
+    input: { orderId, email: "client@example.invalid", action: "support" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "我已付款，申请核对" }));
+  expect(await screen.findByText("已上报付款 · 待人工核对")).toBeVisible();
+  expect(mock.invoke).toHaveBeenLastCalledWith("frame_shop_status", {
+    input: { orderId, email: "client@example.invalid", action: "reported" },
+  });
+  expect(screen.queryByRole("button", { name: "进入支付宝付款" })).toBeNull();
+  expect(mock.visit).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  "http://qr.alipay.com/synthetic123",
+  "https://qr.alipay.com.evil.invalid/synthetic123",
+  "https://qr.alipay.com@evil.invalid/synthetic123",
+  "https://qr.alipay.com/synthetic123?next=other",
+  "https://qr.alipay.com/synthetic123#fragment",
+  "https://qr.alipay.com/synthetic123/extra",
+  "https://qr.alipay.com/short",
+  `https://qr.alipay.com/${"a".repeat(161)}`,
+  "https://qr.alipay.com/synthetic123\n",
+  "javascript:alert(1)",
+])("rejects an unsafe payment response without opening it: %s", async (url) => {
+  mockStatus(url);
+  const view = render(<FrameHome tab="store" onTabChange={vi.fn()} />);
+  fireEvent.click(screen.getByRole("button", { name: "我的订单" }));
+  fireEvent.change(screen.getByRole("textbox", { name: "订单号" }), {
+    target: { value: orderId },
+  });
+  fireEvent.change(screen.getByRole("textbox", { name: "下单邮箱" }), {
+    target: { value: "client@example.invalid" },
+  });
+  fireEvent.submit(view.container.querySelector(".ms-lookup")!);
+  expect(
+    await screen.findByText("暂时无法查询订单，请稍后重试。"),
+  ).toBeVisible();
+  expect(mock.invoke).toHaveBeenCalledWith("frame_shop_status", {
+    input: { orderId, email: "client@example.invalid", action: "read" },
+  });
+  expect(screen.queryByRole("button", { name: "进入支付宝付款" })).toBeNull();
   expect(mock.visit).not.toHaveBeenCalled();
 });

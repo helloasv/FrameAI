@@ -74,8 +74,12 @@ class BookingTests(StoreFixture, unittest.TestCase):
             return json.loads(output.getvalue())
         self.assertEqual(len(cli("list")), 1)
         self.assertEqual(cli("show", receipt["orderId"])["email"], value["email"])
-        for status in ("confirmed", "done", "cancelled"):
+        cli("paylink", receipt["orderId"], "29", "https://qr.alipay.com/synthetic_admin")
+        cli("paid", receipt["orderId"], "29")
+        for status in ("confirmed", "done"):
             self.assertEqual(cli("update", receipt["orderId"], status)["status"], status)
+        with self.assertRaises(ValueError):
+            cli("update", receipt["orderId"], "cancelled")
         self.assertEqual(self.store.create(value), (receipt, False))
         now = int(time.time())
         self.assertEqual(self.store.prune(now), 0)
@@ -180,6 +184,8 @@ class MigrationTests(unittest.TestCase):
             rows = db.execute("SELECT * FROM orders ORDER BY rowid").fetchall()
             self.assertEqual([tuple(row)[:9] for row in rows], self.rows)
             self.assertTrue(all(row["receipt_price"] == 29 for row in rows))
+            self.assertEqual([row[0] for row in db.execute("SELECT stage FROM order_progress ORDER BY rowid")],
+                             ["pending", "legacy_confirmed", "legacy_done", "cancelled"])
             self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
         for row in self.rows:
             receipt, created = store.create(payload(requestId=row[1]))
@@ -218,7 +224,7 @@ class MigrationTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT * FROM orders ORDER BY rowid").fetchall(), self.rows)
 
 
-class HttpTests(StoreFixture, unittest.TestCase):
+class HttpFixture(StoreFixture):
     def setUp(self):
         super().setUp()
         self.server = booking.BookingServer(self.store, 0)
@@ -242,6 +248,8 @@ class HttpTests(StoreFixture, unittest.TestCase):
         response = conn.getresponse()
         return response.status, json.loads(response.read())
 
+
+class HttpTests(HttpFixture, unittest.TestCase):
     def test_http_create_duplicate_conflict_and_health(self):
         self.assertEqual(self.server.server_address[0], "127.0.0.1")
         value = payload(service="setup")

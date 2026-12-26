@@ -1650,6 +1650,7 @@ pub fn run() {
             frame_store::frame_store_open_promotion,
             frame_shop::frame_shop_catalog,
             frame_shop::frame_shop_request,
+            frame_shop::frame_shop_status,
             commands::get_providers,
             commands::get_unreadable_providers,
             commands::get_current_provider,

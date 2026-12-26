@@ -1,14 +1,6 @@
-# FrameAI booking collector
+# FrameAI orders · v3
 
-Python 3.10+ standard library; SQLite on the local Linux disk. This collects contact-only membership quote/order requests and installation/configuration
-guidance requests for manual offline confirmation. It accepts no third-party account
-access, secrets, birth dates, transaction details, payments, delivery data, sessions,
-CDKs or external fulfilment instructions. There is no web administration.
-Only `127.0.0.1:18761` is bound. Nginx supplies TLS and traffic limits; do not
-expose the Python listener through a public port or tunnel. No deployment has
-been performed by adding these examples.
-
-The same endpoint records a fixed-price order or a quote request. A successful receipt remains unpaid. See [the isolated checkout smoke tests](SANDBOX.md) for simulated payment and fulfilment coverage. No sandbox routes are registered on the production server.
+Python 3.10+ with local SQLite, bound to 127.0.0.1:18761 behind Nginx. Customers can submit an order, look up its progress, request support or report a payment. Staff issue an individual merchant payment link and verify actual receipt manually. No payment processor, provider sign-in, automatic email, third-party fulfilment or administrator web interface is included. Keep the database, contacts, order links, receipts and credentials out of source and logs.
 
 ## Public contract
 
@@ -58,8 +50,13 @@ service gives 409 `request_conflict`. Validation errors give 400, missing/wrong
 Origin 403, oversize body 413, unsupported content type 415, database unavailable
 503. Errors contain only a stable `error` code. Nginx limits may return 429 or an
 HTML error; clients must handle non-JSON responses. Origin is a browser request
-check, not authentication or spam prevention. No CORS/preflight or public order
-lookup exists. Loopback `GET /healthz` → `{"ok":true}` stays private in Nginx.
+check, not authentication or spam prevention. No CORS or public order list. The loopback health check remains private.
+
+## Customer progress
+
+`POST /api/order-status` requires the same Origin, JSON and size controls as order creation. The only fields are `orderId` (UUIDv4), `email` (the original address) and `action` (`read`, `support`, `reported`). The order number and email permit limited access to one order. This does not establish ownership of the email address. Do not put them in URLs or telemetry. Expired, missing and nonmatching orders return 404. A conflict returns 409. The response contains only orderId, service, price, stage, paymentUrl, contact and supportRequested. The last two actions record a support request or a claim to be reviewed. Neither verifies payments.
+
+Only awaiting_payment returns a merchant URL. The app renders the QR code locally and opens the link only on a user click. The order panel polls visible outstanding orders every 45 seconds. Verify the merchant and amount separately in Alipay. The link format alone is not evidence of the merchant, amount, settlement or delivery.
 
 ## Linux installation example
 
@@ -83,7 +80,7 @@ Default `FRAMEAI_DB=/var/lib/frameai-booking/orders.sqlite3` is set explicitly i
 both service units. The database is mode 0600 in a mode 0700 directory; SQLite
 journals inherit umask 0077. Do not set the database to a shared directory: the
 application enforces mode 0700 on its direct parent. Code is root-owned and the
-service user cannot edit it. Schema creation and the v2 migration run automatically at startup; review the
+service user cannot edit it. Schema creation and the v3 migration run automatically at startup; review the
 migration and rollback section before upgrading a database with retained orders. Keep SQLite files off NFS/network shares.
 
 Merge `nginx.example.conf` into the existing Nginx configuration: zone directives
@@ -95,89 +92,34 @@ static/download routes and neighboring hosts. Then `sudo nginx -t` and
 hosts, HTTPS rejection without Origin, and one approved synthetic booking only
 when live testing is authorized. Never test using a customer's email.
 
-## Admin over SSH only
+## Administrative workflow over SSH
 
-Run on the server as root via sudo, or as the dedicated service user. No web
-endpoint can list, show or update orders. Output includes customer emails and
-must stay in the authorized SSH terminal; do not paste into tickets, CI logs,
-public commits or deployment logs. No emails are sent automatically.
+Run the installed CLI as root or the dedicated service user. Mask contacts in staff lists. Restrict the private wrapper to administrators and avoid persisting sensitive terminal output. Example command prefix on Linux:
 
 ```sh
-sudo -u frameai-booking env FRAMEAI_DB=/var/lib/frameai-booking/orders.sqlite3 /usr/bin/python3 /opt/frameai-booking/booking.py prices
-sudo -u frameai-booking env FRAMEAI_DB=/var/lib/frameai-booking/orders.sqlite3 /usr/bin/python3 /opt/frameai-booking/booking.py price chatgpt-plus 99
-sudo -u frameai-booking env FRAMEAI_DB=/var/lib/frameai-booking/orders.sqlite3 /usr/bin/python3 /opt/frameai-booking/booking.py price chatgpt-plus ask
-sudo -u frameai-booking env FRAMEAI_DB=/var/lib/frameai-booking/orders.sqlite3 /usr/bin/python3 /opt/frameai-booking/booking.py quote ORDER_UUID 99
-sudo -u frameai-booking env FRAMEAI_DB=/var/lib/frameai-booking/orders.sqlite3 /usr/bin/python3 /opt/frameai-booking/booking.py list --limit 50
-sudo -u frameai-booking env FRAMEAI_DB=/var/lib/frameai-booking/orders.sqlite3 /usr/bin/python3 /opt/frameai-booking/booking.py show ORDER_UUID
-sudo -u frameai-booking env FRAMEAI_DB=/var/lib/frameai-booking/orders.sqlite3 /usr/bin/python3 /opt/frameai-booking/booking.py update ORDER_UUID confirmed
-sudo -u frameai-booking env FRAMEAI_DB=/var/lib/frameai-booking/orders.sqlite3 /usr/bin/python3 /opt/frameai-booking/booking.py update ORDER_UUID done
-sudo -u frameai-booking env FRAMEAI_DB=/var/lib/frameai-booking/orders.sqlite3 /usr/bin/python3 /opt/frameai-booking/booking.py update ORDER_UUID cancelled
-sudo -u frameai-booking env FRAMEAI_DB=/var/lib/frameai-booking/orders.sqlite3 /usr/bin/python3 /opt/frameai-booking/booking.py prune
-sudo systemctl list-timers frameai-booking-prune.timer
+sudo -u frameai-booking env FRAMEAI_DB=/var/lib/frameai-booking/orders.sqlite3 /usr/bin/python3 -I /opt/frameai-booking/booking.py queue --limit 50
 ```
 
-`prices` returns the same ordered catalog as the public endpoint. `price SERVICE
-INTEGER|ask` changes future orders only. `quote ORDER_UUID INTEGER` sets the current
-price only for a pending inquiry without an existing quote; it rejects missing,
-already quoted, fixed-price and non-pending orders. Quoting does not confirm an
-order, send email, change the catalog or overwrite the original receipt. Confirm
-offline with the user separately before recording status. All commands except
-`serve`, including pricing commands, retain the Linux root/service-user gate.
+| Arguments after booking.py | Effect |
+| --- | --- |
+| `prices`, `price SERVICE AMOUNT` | Read or set future whole CNY prices, or use ask. |
+| `quote ID AMOUNT` | Assign a price once to a pending inquiry. |
+| `list --limit N`, `queue --limit N`, `show ID` | Inspect recent orders, prioritized work or one receipt. |
+| `contact ID wechat VALUE`, `contact ID email VALUE` | Set a customer-facing business contact for this order and clear its support request. |
+| `paylink ID AMOUNT URL` | Attach one verified order-specific merchant link. Use only an approved HTTPS qr.alipay.com link with one 6–160 character alphanumeric, underscore or hyphen path segment. Verify the payee and order amount before submitting. Links are immutable and cannot be shared between retained orders. |
+| `paid ID AMOUNT` | Only after matching actual merchant settlement and order amount. Transitions awaiting_payment or reported to paid. The same manual verification is available for legacy_confirmed without issuing a new link. |
+| `reopen ID AMOUNT` | After checking that no funds arrived and no settlement is pending, correct a mistaken report using its original link. Never reopen a paid order. |
+| `update ID confirmed`, `update ID done` | Start processing a paid order, then record completed delivery. |
+| `update ID cancelled` | Only for pending orders without a payment link. This does not void an external transaction or process a refund. |
 
-Admin updates select `confirmed`, `done` or `cancelled`, including correcting a
-prior status. This records no payment and sends no confirmation. `created_at`
-and `updated_at` are Unix UTC seconds; records store service code, server price,
-email, consent, request/order IDs and status, plus an immutable original
-`receipt_price` (null for inquiries). No additional contact data is collected.
+A merchant must handle expired links, disputes, transaction closure and refunds through its own business processes. Do not use these flags to infer settlement. Keep required accounting records separately. The daily prune timer removes orders at 30 days from creation, including linked progress, irrespective of stage. Do not rely on this database as a long-term payment ledger.
 
-The persistent daily timer deletes **all** orders aged 30 days from creation,
-including active orders. Daily scheduling means deletion can occur up to about
-31 days after creation. Idempotency ends after deletion. SQLite secure-delete
-is enabled; backups, filesystem snapshots and physical storage can retain older
-copies. Do not enable automatic database backups without an equivalent expiry
-policy; keep customer exports under the same retention. No body/header/PII
-access logging is enabled by this service or the booking Nginx example. Avoid
-upstream request tracing, packet captures or external analytics on this route.
+## Migration and rollback
 
-## Database migration and rollback
+Stop writers and the prune timer. Back up SQLite consistently outside the site in a 0700 directory with 0600 files. Preserve the same retention boundary. Upgrade the CLI and service together. Run the synthetic tests and check the restricted Nginx POST route and rate limits. The migration uses a write transaction and sets user_version=3. Pre-v2 databases first migrate to the ten-column order layout. Existing order values and catalog prices are preserved. A new progress table has a cascading foreign key to orders. Older confirmed and done rows become legacy_confirmed or legacy_done without assuming payment. Verify both directions of the original order and price comparisons, foreign keys, health and the prune timer.
 
-Schema v2 uses SQLite `PRAGMA user_version=2`. Startup takes `BEGIN IMMEDIATE`,
-creates the expanded checked orders table, copies all original rows/statuses/
-timestamps and original prices into `receipt_price`, swaps the table, creates
-the price catalog and marks the version in one transaction. Errors roll back
-all schema/data changes. Concurrent startups serialize on SQLite's write lock
-(5-second timeout); a timed-out process fails closed and can be retried. Repeated
-startup preserves administrator prices and orders. Unsupported future versions
-are rejected. Catalog edits and order creation serialize as SQLite writes;
-price checking and insertion occur in the same transaction.
+A pre-upgrade backup may only be restored before intake resumes and when no newer writes would be lost. Once v3 accepts orders, keep the v3 service and database if reverting static files. Older binaries are not compatible with v3.
 
-Before an authorized upgrade, pause intake and stop the service and prune timer,
-then make a consistent SQLite backup using SQLite's backup API or `.backup`
-while no writers run. Keep it outside source/site/download directories, mode
-0600 in a 0700 directory, with the same retention expiry as the source records.
-Record a backup checksum privately. Stage the new code, run the synthetic tests,
-start the service, check private health and public catalog, then reopen intake
-and re-enable the prune timer. Do not use customer orders as tests.
+## Isolated checks
 
-Do not run the old binary against v2: it cannot create membership/null-price
-orders and its positional INSERT is incompatible with the new column. The safe
-code rollback keeps the v2 database and uses this v2-capable service with the
-previous static frontend if needed. Reverting to a pre-upgrade database is only
-safe before reopening intake or if no writes occurred afterward; otherwise it
-would lose orders, quotes, price changes or status updates. Preserve the current
-database and arrange a reviewed compatibility repair instead. There is no
-automatic downgrade and no order deletion as part of rollback.
-
-## Isolated checks and intake shutdown
-
-```sh
-python -m unittest discover -s booking -p 'test_*.py' -v
-```
-
-Tests use synthetic `example.com` addresses, a temporary database and loopback
-with an ephemeral port. They never use the configured production database.
-Linux/systemd/Nginx hardening must additionally be verified on the deployment
-host. To disable intake, return 503 for `/api/bookings` and optionally disable only the catalog proxy, validate/reload Nginx, and stop/disable `frameai-booking.service`.
-Keep the prune timer active while retained data exists. Preserve the database
-and previous code for a reviewed rollback; never remove customer data as part
-of a code rollback.
+From the complete project root, run `python -m unittest discover -s booking -p "test_*.py"` under the appropriate test identity and `node website/checkout.integration.cjs`. The latter exercises fifteen product flows with a temporary database, loopback HTTP and intercepted payment navigation. [Sandbox notes](SANDBOX.md) cover the separate synthetic balances. No test confirms actual payment or fulfilment.
