@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useCallback,
   useId,
   useMemo,
   useRef,
@@ -25,6 +26,19 @@ import { resolveAuthSections } from "@/components/settings/auth/authSectionOrder
 import { FrameStore } from "@/components/frameai/frame-store";
 import { useSettingsQuery } from "@/lib/query";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Plus, Search, UsersRound } from "lucide-react";
+import { ProviderIcon } from "@/components/ProviderIcon";
+import {
+  CompactAccountsContext,
+  type CompactAccountSummary,
+} from "@/components/settings/auth/CompactAccountsContext";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 
 interface AuthCenterPanelProps {
   authScrollTarget?: AuthCenterTarget | null;
@@ -33,6 +47,8 @@ interface AuthCenterPanelProps {
    * 侧栏「授权中心」页的页头已经有了，就不再显示。
    */
   showIntro?: boolean;
+  /** Unified account overview; native account sections keep their state and actions. */
+  compactHome?: boolean;
 }
 
 /**
@@ -131,6 +147,7 @@ function useOrderedAuthCards(pinned: AuthCenterTarget | null | undefined) {
 export function AuthCenterPanel({
   authScrollTarget,
   showIntro = true,
+  compactHome = false,
 }: AuthCenterPanelProps) {
   const { t } = useTranslation();
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -139,6 +156,23 @@ export function AuthCenterPanel({
     useOrderedAuthCards(authScrollTarget);
   const [advanced, setAdvanced] = useState(false);
   const [otherServicesOpen, setOtherServicesOpen] = useState(false);
+  const [accountQuery, setAccountQuery] = useState("");
+  const [platform, setPlatform] = useState<AuthCenterTarget | "all">("all");
+  const [addTarget, setAddTarget] = useState<AuthCenterTarget | null>(null);
+  const [summaries, setSummaries] = useState<
+    Partial<Record<AuthCenterTarget, CompactAccountSummary>>
+  >({});
+  const report = useCallback(
+    (target: AuthCenterTarget, summary: CompactAccountSummary | null) => {
+      setSummaries((previous) => {
+        const next = { ...previous };
+        if (summary) next[target] = summary;
+        else delete next[target];
+        return next;
+      });
+    },
+    [],
+  );
   const servicesId = useId();
   const isSidebarHome = !showIntro && !authScrollTarget;
   const simple = isSidebarHome && !advanced;
@@ -239,6 +273,176 @@ export function AuthCenterPanel({
 
     return stopPinning;
   }, [authScrollTarget]);
+
+  if (compactHome) {
+    const relevant = cards.filter(
+      (card) => platform === "all" || card.target === platform,
+    );
+    const total = cards.reduce(
+      (count, card) => count + (summaries[card.target]?.count ?? 0),
+      0,
+    );
+    const matched = relevant.reduce(
+      (count, card) => count + (summaries[card.target]?.matched ?? 0),
+      0,
+    );
+    const loading = relevant.some(
+      (card) =>
+        !summaries[card.target] || summaries[card.target]?.status === "loading",
+    );
+    const hasError = relevant.some(
+      (card) => summaries[card.target]?.status === "error",
+    );
+    const hasFlow = cards.some((card) => summaries[card.target]?.busy);
+    return (
+      <div ref={rootRef} className="flex min-w-0 flex-col gap-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <h2 className="m-0 text-lg font-semibold text-fg-1">我的账号</h2>
+            <span className="rounded-full bg-subtle px-2 py-0.5 text-caption tabular-nums text-fg-2">
+              {total}
+            </span>
+          </div>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                disabled={cards.length === 0}
+                className="gap-1.5 bg-[#4854de] text-white hover:bg-[#3f49c8]"
+                size="compact"
+              >
+                <Plus className="h-4 w-4" />
+                添加账号
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent
+              align="end"
+              className="max-h-80 min-w-52 overflow-y-auto bg-surface p-1"
+            >
+              <p className="px-2 py-1.5 text-caption text-fg-3">选择账号平台</p>
+              {cards.map((card) => (
+                <DropdownMenuItem
+                  key={card.target}
+                  disabled={summaries[card.target]?.status !== "ready"}
+                  className="gap-2"
+                  onSelect={() => {
+                    setAddTarget(card.target);
+                    setPlatform("all");
+                    setAccountQuery("");
+                    const summary = summaries[card.target];
+                    if (
+                      summary &&
+                      !summary.requiresSetup &&
+                      !summary.blocked &&
+                      !summary.busy
+                    ) {
+                      summary.add();
+                    }
+                  }}
+                >
+                  <ProviderIcon
+                    icon={card.iconName}
+                    name={card.name}
+                    size={17}
+                  />
+                  {card.name}
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="relative min-w-48 flex-1">
+            <Search
+              aria-hidden
+              className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-fg-3"
+            />
+            <Input
+              aria-label="搜索账号"
+              placeholder="搜索账号名称或邮箱"
+              value={accountQuery}
+              className="h-9 pl-9"
+              onChange={(event) => {
+                setAccountQuery(event.target.value);
+                setAddTarget(null);
+              }}
+            />
+          </div>
+          <select
+            aria-label="筛选平台"
+            value={platform}
+            onChange={(event) => {
+              setPlatform(event.target.value as AuthCenterTarget | "all");
+              setAddTarget(null);
+            }}
+            className="h-9 min-w-36 rounded-control border border-border-strong bg-surface px-3 text-body text-fg-1 focus:outline-none focus:ring-2 focus:ring-[#4854de]/20"
+          >
+            <option value="all">全部平台</option>
+            {cards.map((card) => (
+              <option key={card.target} value={card.target}>
+                {card.name}
+              </option>
+            ))}
+          </select>
+        </div>
+        {!hasFlow &&
+          !addTarget &&
+          matched === 0 &&
+          !hasError &&
+          (platform === "all" || !!accountQuery.trim()) && (
+            <div
+              role="status"
+              className="flex flex-col items-center gap-2 rounded-panel border border-dashed border-border bg-surface px-5 py-10 text-center"
+            >
+              <UsersRound
+                aria-hidden
+                className="mb-1 h-7 w-7 text-fg-3"
+                strokeWidth={1.4}
+              />
+              <p className="m-0 text-body font-medium text-fg-1">
+                {loading
+                  ? "正在加载账号…"
+                  : accountQuery.trim()
+                    ? "没有找到匹配的账号"
+                    : platform !== "all"
+                      ? "此平台还没有账号"
+                      : "添加你的第一个账号"}
+              </p>
+              <p className="m-0 text-caption text-fg-3">
+                {accountQuery.trim()
+                  ? "试试其他名称、邮箱或平台。"
+                  : cards.length
+                    ? "点击右上角「添加账号」，选择平台并完成登录。"
+                    : "暂无可显示的平台，请在设置中检查平台可见性。"}
+              </p>
+            </div>
+          )}
+        {cards.map((card, index) => (
+          <CompactAccountsContext.Provider
+            key={card.target}
+            value={{
+              target: card.target,
+              query: accountQuery,
+              platform,
+              addTarget,
+              report,
+            }}
+          >
+            <div
+              className="contents"
+              ref={(element) => {
+                if (element) sectionRefs.current.set(card.target, element);
+                else sectionRefs.current.delete(card.target);
+              }}
+            >
+              {AUTH_CARD_RENDERERS[card.target](
+                index === cards.length - 1 && index > 0 ? "top" : "bottom",
+              )}
+            </div>
+          </CompactAccountsContext.Provider>
+        ))}
+      </div>
+    );
+  }
 
   // Keep login sections as keyed siblings so view changes never cancel OAuth.
   const children: ReactNode[] = [];

@@ -1,0 +1,67 @@
+.frame-home .frame-scroll {
+  min-height: 0;
+  flex: 1;
+  overflow: auto;
+}
+.frame-home [hidden] {
+  display: none !important;
+}
+.frame-home .frame-workspace {
+  max-width: 1140px;
+  width: 100%;
+  margin: auto;
+  padding: 22px clamp(16px, 3.4vw, 42px) 42px;
+}
+.frame-home .frame-shop-link {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: color-mix(in srgb, #4854de 7%, transparent);
+  color: light-dark(#3745c2, #afbcff);
+  margin-bottom: 22px;
+  border-radius: 10px;
+  gap: 10px;
+  padding: 0 16px;
+  font-size: 13px;
+}
+.dark .frame-home .frame-shop-link {
+  color: #bfc8ff;
+}
+.frame-home .frame-offer,
+.frame-home .frame-external,
+.frame-home .frame-tool {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  white-space: nowrap;
+  padding: 12px 0;
+  font-weight: 600;
+}
+.frame-home .frame-offer {
+  min-width: 0;
+  flex: 1;
+}
+.frame-home .frame-offer span {
+  font-weight: 400;
+  opacity: 0.87;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-inline-start: 6px;
+}
+.frame-home .frame-external {
+  font-size: 12px;
+  font-weight: 500;
+  gap: 3px;
+}
+.frame-home .frame-shop-link button:hover {
+  text-decoration: underline;
+}
+.frame-home .frame-tool {
+  width: 100%;
+  padding: 16px 4px;
+  border-bottom: 1px solid var(--border);
+  justify-content: space-between;
+}
+.frame-home .frame-tool:hover {
+  color: #6876ff;
+}

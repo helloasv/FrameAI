@@ -32,6 +32,7 @@ import { settingsApi } from "@/lib/api";
 import { readAuthOpenBrowser } from "@/lib/authLoginLink";
 import { cn } from "@/lib/utils";
 import { ProviderIcon } from "@/components/ProviderIcon";
+import { useCompactAccounts } from "./CompactAccountsContext";
 
 export interface GroupAccountRow {
   id: string;
@@ -172,6 +173,7 @@ export function ManagedAccountsGroup({
     login: string;
   } | null>(null);
   const busy = login.starting || login.polling;
+  const compact = useCompactAccounts();
   const blockedId = `auth-blocked-${slug}`;
   const loginBlocked = Boolean(loginDisabledReason);
 
@@ -304,10 +306,57 @@ export function ManagedAccountsGroup({
 
   const ready = status === "ready";
   const showEmpty = ready && accounts.length === 0 && !busy && !chooser;
+  const query = compact?.query.trim().toLocaleLowerCase() ?? "";
+  const filteredAccounts = compact
+    ? accounts.filter((account) =>
+        `${account.login} ${account.id}`.toLocaleLowerCase().includes(query),
+      )
+    : accounts;
+  const addRef = useRef(add);
+  addRef.current = add;
+  const compactReport = compact?.report;
+  const compactTarget = compact?.target;
+  useEffect(() => {
+    if (!compactReport || !compactTarget) return;
+    compactReport(compactTarget, {
+      count: accounts.length,
+      matched: filteredAccounts.length,
+      status,
+      busy,
+      blocked: loginBlocked,
+      requiresSetup: Boolean(loginControl),
+      add: () => addRef.current(),
+    });
+    return () => compactReport(compactTarget, null);
+  }, [
+    compactReport,
+    compactTarget,
+    accounts.length,
+    filteredAccounts.length,
+    status,
+    busy,
+    loginBlocked,
+    Boolean(loginControl),
+  ]);
+  const selectedForAdd = compact?.addTarget === compact?.target && !!compact;
+  const selectedPlatform = compact?.platform === compact?.target && !!compact;
+  const hasFlow = busy || !!chooser || login.pollingState === "error";
+  const platformMatches =
+    !compact || compact.platform === "all" || selectedPlatform;
+  const compactHidden =
+    !!compact &&
+    !hasFlow &&
+    !selectedForAdd &&
+    (!platformMatches ||
+      (filteredAccounts.length === 0 &&
+        !(selectedPlatform && !query) &&
+        status !== "error"));
 
   return (
     <section
+      data-frame-login-busy={busy ? "true" : undefined}
       aria-label={name}
+      hidden={compactHidden}
       className="auth-group shrink-0 rounded-panel border border-border bg-surface"
     >
       <div className="flex h-[52px] items-center gap-3 pe-2.5 ps-4">
@@ -331,8 +380,8 @@ export function ManagedAccountsGroup({
             {help}
           </HelpTip>
         </div>
-        {ready && loginControl}
-        {ready && (
+        {ready && (!compact || selectedForAdd) && loginControl}
+        {ready && (!compact || (selectedForAdd && !!loginControl)) && (
           <Button
             type="button"
             id={`auth-add-${slug}`}
@@ -340,13 +389,16 @@ export function ManagedAccountsGroup({
             size="compact"
             className="gap-1.5 pe-3 ps-2.5"
             aria-disabled={busy || loginBlocked || undefined}
+            disabled={compact ? busy || loginBlocked : undefined}
             aria-describedby={
               busy ? pendingId : loginBlocked ? blockedId : undefined
             }
             onClick={add}
           >
             <Plus className="h-3.5 w-3.5" strokeWidth={2} />
-            {t("authCenter.addAccount", { defaultValue: "添加账号" })}
+            {compact
+              ? "继续登录"
+              : t("authCenter.addAccount", { defaultValue: "添加账号" })}
           </Button>
         )}
       </div>
@@ -391,7 +443,7 @@ export function ManagedAccountsGroup({
       )}
 
       {ready &&
-        accounts.map((account) => (
+        filteredAccounts.map((account) => (
           <AccountRow
             key={account.id}
             account={account}

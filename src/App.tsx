@@ -88,6 +88,8 @@ import {
   type View,
 } from "@/lib/navigation";
 import { Sidebar } from "@/components/shell/Sidebar";
+import { FrameShellHeader } from "@/components/shell/FrameShellHeader";
+import { FrameHome } from "@/components/frameai/FrameHome";
 import { useUpdate } from "@/contexts/UpdateContext";
 import { AutoUpdatePrompt } from "@/components/AutoUpdatePrompt";
 import {
@@ -237,6 +239,14 @@ const getInitialApp = (): AppId => {
   return "codex";
 };
 
+// Native login polling is owned by the mounted account group. Never navigate
+// through a route that could replace it while a login is waiting for completion.
+function blockActiveLoginNavigation() {
+  if (!document.querySelector('[data-frame-login-busy="true"]')) return false;
+  toast.error("请先完成或取消当前登录。");
+  return true;
+}
+
 function App() {
   const { t, i18n } = useTranslation();
   const queryClient = useQueryClient();
@@ -244,7 +254,15 @@ function App() {
 
   const [activeApp, setActiveApp] = useState<AppId>(getInitialApp);
   const sharedFeatureApp = sharedFeatureAppOf(activeApp);
-  const [currentView, setCurrentView] = useState<View>(readStoredView);
+  // Saved upstream routes remain available in Advanced; every launch starts in FrameAI.
+  const [currentView, setCurrentView] = useState<View>(() => {
+    const savedView = readStoredView();
+    return savedView === "auth" ? "providers" : savedView;
+  });
+  const [advanced, setAdvanced] = useState(false);
+  const [tab, setTab] = useState<"accounts" | "store" | "api" | "skills">(
+    "accounts",
+  );
   const [settingsSection, setSettingsSection] =
     useState<SettingsSection>("general");
   const [appConfigScrollTarget, setAppConfigScrollTarget] = useState<AppId>();
@@ -268,7 +286,9 @@ function App() {
     }
   }, [currentView]);
   const handleOpenAuthCenter = useCallback((target: AuthCenterTarget) => {
+    if (blockActiveLoginNavigation()) return;
     setAuthScrollTarget(target);
+    setAdvanced(true);
     setCurrentView("auth");
   }, []);
   // 供应商搜索面板：页头按钮和 ⌘F 都能打开；换应用或离开供应商页就收起
@@ -1002,9 +1022,10 @@ function App() {
     section: SettingsSection = "general",
     appConfigTarget?: AppId,
   ) => {
-    if (managementBusyRef.current) return;
+    if (managementBusyRef.current || blockActiveLoginNavigation()) return;
     if (confirmLeave(() => openSettings(section, appConfigTarget))) return;
     closeProviderPanels();
+    setAdvanced(true);
     if (currentViewRef.current !== "settings") {
       settingsReturnViewRef.current = currentViewRef.current;
     }
@@ -1014,13 +1035,15 @@ function App() {
   };
 
   const exitSettings = () => {
+    if (managementBusyRef.current || blockActiveLoginNavigation()) return;
     setCurrentView(settingsReturnViewRef.current);
   };
 
   const selectApp = (app: AppId) => {
-    if (managementBusyRef.current) return;
+    if (managementBusyRef.current || blockActiveLoginNavigation()) return;
     if (confirmLeave(() => selectApp(app))) return;
     closeProviderPanels();
+    setAdvanced(true);
     setActiveApp(app);
     localStorage.setItem(APP_STORAGE_KEY, app);
     setCurrentView("providers");
@@ -1033,9 +1056,11 @@ function App() {
     }
     if (managementBusyRef.current) return;
     // 再点当前页不会离开：不弹确认，也不能清掉编辑页的未保存登记
-    if (currentViewRef.current === page) return;
+    if (advanced && currentViewRef.current === page) return;
+    if (blockActiveLoginNavigation()) return;
     if (confirmLeave(() => openPage(page))) return;
     closeProviderPanels();
+    setAdvanced(true);
     if (page === "prompts" && currentViewRef.current !== "prompts") {
       // 提示词页默认选中侧栏里最后选的那个应用
       setPromptsApp(
@@ -1044,10 +1069,25 @@ function App() {
     }
     setCurrentView(page);
   };
-  useTrayAppPageSeen(currentView === "providers" ? activeApp : null);
+  const handleTabChange = (nextTab: typeof tab) => {
+    if (tab === nextTab || managementBusyRef.current) return;
+    if (confirmLeave(() => handleTabChange(nextTab))) return;
+    setTab(nextTab);
+  };
+  const changeShell = (nextAdvanced: boolean) => {
+    if (nextAdvanced === advanced) return;
+    if (managementBusyRef.current || blockActiveLoginNavigation()) return;
+    if (confirmLeave(() => changeShell(nextAdvanced))) return;
+    closeProviderPanels();
+    setAdvanced(nextAdvanced);
+  };
+  useTrayAppPageSeen(
+    advanced && currentView === "providers" ? activeApp : null,
+  );
 
   useTrayNavigation((navigation) => {
     const navigate = () => {
+      if (managementBusyRef.current || blockActiveLoginNavigation()) return;
       if (navigation.section) {
         openSettings(navigation.section);
         return;
@@ -1118,6 +1158,11 @@ function App() {
       if (isTextEditableTarget(event.target)) return;
 
       const view = currentViewRef.current;
+      if (
+        (view === "skillsDiscovery" || view === "settings") &&
+        blockActiveLoginNavigation()
+      )
+        return;
       if (view === "skillsDiscovery") {
         event.preventDefault();
         setCurrentView("skills");
@@ -1971,28 +2016,71 @@ function App() {
       value={useAppWindowControls ? <WindowControls /> : null}
     >
       <div className="flex h-screen overflow-hidden bg-app text-fg-1 selection:bg-action/25">
-        <Sidebar
-          activeApp={activeApp}
-          view={currentView}
-          visibleApps={visibleApps}
-          settingsSection={settingsSection}
-          onSelectApp={selectApp}
-          onSelectPage={openPageFromNav}
-          onSelectSettingsSection={(section) => {
-            setAppConfigScrollTarget(undefined);
-            setSettingsSection(section);
-          }}
-          onExitSettings={exitSettings}
-          appsUpdateAvailable={
-            checkToolUpdatesOnStartup && toolUpdatesAvailable
-          }
-        />
+        {advanced && (
+          <aside className="flex shrink-0 flex-col">
+            <div className="min-h-0 flex-1">
+              <Sidebar
+                activeApp={activeApp}
+                view={currentView}
+                visibleApps={visibleApps}
+                settingsSection={settingsSection}
+                onSelectApp={selectApp}
+                onSelectPage={openPageFromNav}
+                onSelectSettingsSection={(section) => {
+                  setAppConfigScrollTarget(undefined);
+                  setSettingsSection(section);
+                }}
+                onExitSettings={exitSettings}
+                appsUpdateAvailable={
+                  checkToolUpdatesOnStartup && toolUpdatesAvailable
+                }
+              />
+            </div>
+            <button
+              type="button"
+              className="h-11 shrink-0 border-e border-t border-border bg-sidebar px-4 text-sm font-medium text-[#4854de] hover:bg-subtle disabled:opacity-50"
+              disabled={managementBusy}
+              onClick={() => changeShell(false)}
+            >
+              返回 FrameAI
+            </button>
+          </aside>
+        )}
         <main
           ref={mainScrollRef}
           id="content-area"
           className="relative isolate flex min-w-0 flex-1 flex-col overflow-hidden bg-app"
         >
-          {showEnvBanner && envConflicts.length > 0 && (
+          {!advanced && (
+            <FrameShellHeader
+              tab={tab}
+              onTabChange={handleTabChange}
+              onAdvanced={() => changeShell(true)}
+              windowControls={useAppWindowControls ? <WindowControls /> : null}
+            />
+          )}
+          <div
+            hidden={advanced}
+            className={advanced ? "hidden" : "flex min-h-0 flex-1 flex-col"}
+          >
+            <FrameHome
+              tab={tab}
+              onTabChange={handleTabChange}
+              onConfigure={selectApp}
+              authActive={!advanced || currentView !== "auth"}
+              skills={
+                <WindowControlsContext.Provider value={null}>
+                  <Suspense fallback={<PageLoading />}>
+                    <UnifiedSkillsPanel
+                      initialView="installed"
+                      onNavigationBlockedChange={setSkillsNavigationBusy}
+                    />
+                  </Suspense>
+                </WindowControlsContext.Provider>
+              }
+            />
+          </div>
+          {advanced && showEnvBanner && envConflicts.length > 0 && (
             <EnvWarningBanner
               conflicts={envConflicts}
               onDismiss={() => {
@@ -2016,18 +2104,20 @@ function App() {
               }}
             />
           )}
-          <div
-            key={
-              currentView === "settings"
-                ? "settings"
-                : isAppPage(currentView)
-                  ? "app"
-                  : currentView
-            }
-            className="flex min-h-0 flex-1 flex-col"
-          >
-            <Suspense fallback={<PageLoading />}>{renderContent()}</Suspense>
-          </div>
+          {advanced && (
+            <div
+              key={
+                currentView === "settings"
+                  ? "settings"
+                  : isAppPage(currentView)
+                    ? "app"
+                    : currentView
+              }
+              className="flex min-h-0 flex-1 flex-col"
+            >
+              <Suspense fallback={<PageLoading />}>{renderContent()}</Suspense>
+            </div>
+          )}
           <AutoUpdatePrompt />
         </main>
       </div>
@@ -2130,10 +2220,12 @@ function App() {
       <FirstRunNoticeDialog
         onBeforeOpen={() => {
           // 教程要圈的元素都在供应商页上：从设置 → 关于重新打开时先回到这一页
-          closeProviderPanels();
+          if (managementBusyRef.current || blockActiveLoginNavigation()) return;
+          changeShell(true);
           setCurrentView("providers");
         }}
         onNavigatePage={(page) => {
+          if (managementBusyRef.current || blockActiveLoginNavigation()) return;
           closeProviderPanels();
           if (page === "usage") setUsageAppFilter("all");
           setCurrentView(page);

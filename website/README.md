@@ -1,13 +1,15 @@
-# FrameAI 官网
+# FrameAI 会员商城
 
-[ai.thelinkfx.com](https://ai.thelinkfx.com/) 使用独立的 HTTPS 站点。公开目录仅部署 `index.html`、`styles.css`、`logo.svg`、`app.js`、`booking.css`、`booking.js` 和经过校验的下载文件。主项目的 `website/` 与独立的 `website` 分支同步。
+[官网](https://ai.thelinkfx.com/) 直接展示会员和点数，保留免费 Windows 下载入口。公开目录只部署 `index.html`、`styles.css`、`logo.svg`、`app.js`、`booking.css`、`booking.js` 及已校验的下载文件。主项目的 `website/` 与独立的 `website` 分支同步。
 
-## 预约
+## 询价与下单
 
-`#catalog` 显示安装指导 ¥29、配置指导 ¥59。可以用 `?service=install#catalog` 或 `?service=setup#catalog` 预选。用户提交预约后获得编号，人工邮件确认，页面不扣款。第三方工具目录放在 `#tools`。
+例如 [ChatGPT Plus 询价](https://ai.thelinkfx.com/?service=chatgpt-plus#catalog) 可直接选中套餐。安装与配置指导默认折叠。客户端和网页共用 `app.js` 的表单和产品定义。服务端 `GET /api/catalog` 返回当前价格，空值显示「询价」。访客提供联系邮箱并同意保存，主动提交时才会调用 `POST /api/bookings`。提交成功会显示订单编号，由人工联系，线下确认收款与履约。页面不会扣款、收集登录信息或自动续费。
 
-静态页面仅在主动提交时调用同源 `POST /api/bookings`。用 [主分支预约服务说明](https://github.com/helloasv/FrameAI/tree/main/booking) 配置 Linux 后端、限流、日志和清理任务。内容安全策略须允许 `connect-src 'self'`。订单、联系邮箱、管理工具及数据库均置于公开网站之外。页面不上传登录信息。后端按服务 ID 决定价格，重试使用相同请求编号。前端、服务端和客户端目录中的价格需要一并核对。
+用 [主分支订单服务说明](https://github.com/helloasv/FrameAI/tree/main/booking) 部署后端、限流和清理任务。内容安全策略须允许 `connect-src 'self'`。订单、管理工具和数据库均须与公开目录隔离。配置价格时用服务端管理命令，已创建的订单保留下单时的价格。旧版安装与配置指导有默认价，如需全站询价须把这两项也调为 `ask`。
 
 ## 发布检查
 
-运行 `node website.test.cjs` 与 `node --test booking.test.cjs` 检查目录、资源和模拟预约。下载目录 `downloads/` 包含 `FrameAI-CC-4.0.62-win-x64.zip`、`FrameAI-CC-4.0.62-source.zip`、`SHA256SUMS.txt`。分别核对官网和 GitHub 上的相同制品。保留 MIT 许可证及上游署名。切换站点前检查两档服务的预约、重复提交和管理员回读，仅清理本次创建的合成记录。
+在主仓库安装锁定的依赖后，运行 `node website/website.test.cjs` 与 `node --test website/booking.test.cjs`。先完成订单库迁移，检查目录、价格变化、重复提交、人工报价和管理员回读。只清理本次的合成记录。保留兼容新订单的后端，单独切换静态前端。
+
+下载目录 `downloads/` 含 `FrameAI-CC-4.0.62-win-x64.zip`、`FrameAI-CC-4.0.62-source.zip` 和 `SHA256SUMS.txt`。核对官网与 GitHub 公开制品的 SHA256，保留 MIT 许可证和上游署名。

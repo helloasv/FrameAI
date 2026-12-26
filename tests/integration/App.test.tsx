@@ -28,6 +28,10 @@ const skillsPanelMocks = vi.hoisted(() => ({
 }));
 const windowMocks = vi.hoisted(() => ({
   isLinux: vi.fn(() => false),
+  isWindows: vi.fn(() => false),
+  minimize: vi.fn(async () => {}),
+  toggleMaximize: vi.fn(async () => {}),
+  close: vi.fn(async () => {}),
   isMaximized: vi.fn(),
   isFullscreen: vi.fn(),
   isResizable: vi.fn(),
@@ -41,6 +45,7 @@ const windowMocks = vi.hoisted(() => ({
 vi.mock("@/lib/platform", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/platform")>()),
   isLinux: windowMocks.isLinux,
+  isWindows: windowMocks.isWindows,
 }));
 
 vi.mock("@tauri-apps/api/window", () => ({
@@ -56,6 +61,27 @@ vi.mock("sonner", () => ({
 
 vi.mock("@/components/settings/AuthCenterPanel", () => ({
   AuthCenterPanel: () => <div data-testid="native-auth-center" />,
+}));
+
+vi.mock("@/components/frameai/FrameHome", () => ({
+  FrameHome: ({
+    tab,
+    onTabChange,
+    onConfigure,
+    skills,
+    authActive = true,
+  }: any) => (
+    <div data-testid="frame-home">
+      <span data-testid="frame-tab">{tab}</span>
+      <div hidden={tab !== "accounts"}>
+        {authActive && <div data-testid="native-auth-center" />}
+        <input aria-label="pending-login" />
+      </div>
+      <button onClick={() => onTabChange("store")}>open-store</button>
+      <button onClick={() => onConfigure("codex")}>configure-codex</button>
+      {tab === "skills" && skills}
+    </div>
+  ),
 }));
 
 vi.mock("@/components/providers/ProviderList", () => ({
@@ -182,9 +208,25 @@ vi.mock("@/components/settings/SettingsPage", () => ({
 
 vi.mock("@/components/skills/UnifiedSkillsPanel", () => ({
   // v7：Skills 的页头（添加 / 检查更新 / 存储与同步）在面板自己里面
-  default: ({ initialView }: { initialView?: string }) => {
+  default: ({
+    initialView,
+    onNavigationBlockedChange,
+  }: {
+    initialView?: string;
+    onNavigationBlockedChange?: (busy: boolean) => void;
+  }) => {
     skillsPanelMocks.initialViews.push(initialView ?? "installed");
-    return <div data-testid="unified-skills-panel">{initialView}</div>;
+    return (
+      <div data-testid="unified-skills-panel">
+        {initialView}
+        <button onClick={() => onNavigationBlockedChange?.(true)}>
+          skills-busy
+        </button>
+        <button onClick={() => onNavigationBlockedChange?.(false)}>
+          skills-idle
+        </button>
+      </div>
+    );
   },
 }));
 
@@ -220,7 +262,7 @@ const sidebarApp = (name: string) =>
     hidden: true,
   });
 
-const renderApp = (AppComponent: ComponentType) => {
+const renderApp = (AppComponent: ComponentType, advanced = true) => {
   const client = new QueryClient();
   const result = render(
     <QueryClientProvider client={client}>
@@ -229,6 +271,7 @@ const renderApp = (AppComponent: ComponentType) => {
       </Suspense>
     </QueryClientProvider>,
   );
+  if (advanced) fireEvent.click(screen.getByRole("button", { name: "高级" }));
   return { ...result, client };
 };
 
@@ -244,6 +287,10 @@ describe("App integration with MSW", () => {
     toastErrorMock.mockReset();
     skillsPanelMocks.initialViews = [];
     windowMocks.isLinux.mockReturnValue(false);
+    windowMocks.isWindows.mockReturnValue(false);
+    windowMocks.minimize.mockClear();
+    windowMocks.toggleMaximize.mockClear();
+    windowMocks.close.mockClear();
     windowMocks.isMaximized.mockResolvedValue(false);
     windowMocks.isFullscreen.mockResolvedValue(false);
     windowMocks.isResizable.mockResolvedValue(true);
@@ -255,22 +302,194 @@ describe("App integration with MSW", () => {
     };
     windowMocks.onResized.mockImplementation(listen);
     windowMocks.onScaleChanged.mockImplementation(listen);
-    // Provider-flow regressions explicitly restore their saved provider page.
+    // Legacy regressions explicitly enter Advanced in renderApp.
     localStorage.setItem("cc-switch-last-view", "providers");
     localStorage.setItem("cc-switch-last-app", "claude");
   });
 
-  it("lands a fresh Windows install on native Auth Center", async () => {
-    localStorage.removeItem("cc-switch-last-view");
-    localStorage.removeItem("cc-switch-last-app");
+  it.each([null, "providers", "settings", "auth"])(
+    "starts compact on accounts with saved legacy route %s",
+    async (saved) => {
+      if (saved) localStorage.setItem("cc-switch-last-view", saved);
+      else localStorage.removeItem("cc-switch-last-view");
+      setSettings({
+        onboardingTourSeen: false,
+        firstRunNoticeConfirmed: false,
+      });
+      const { default: App } = await import("@/App");
+      renderApp(App, false);
+      expect(await screen.findByTestId("native-auth-center")).toBeVisible();
+      expect(screen.getByTestId("frame-tab")).toHaveTextContent("accounts");
+      expect(screen.queryByTestId("provider-list")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("settings-page")).not.toBeInTheDocument();
+      expect(screen.getAllByRole("navigation")).toHaveLength(1);
+      expect(screen.getByRole("navigation", { name: "FrameAI" })).toBeVisible();
+      expect(
+        screen.queryByRole("button", { name: "返回 FrameAI" }),
+      ).not.toBeInTheDocument();
+    },
+    15000,
+  );
+
+  it("keeps compact home and pending login mounted while navigating and returning from Advanced", async () => {
+    const { default: App } = await import("@/App");
+    renderApp(App, false);
+    const home = screen.getByTestId("frame-home");
+    const login = screen.getByLabelText("pending-login");
+    fireEvent.change(login, { target: { value: "pending" } });
+    for (const [name, tab] of [
+      ["会员充值", "store"],
+      ["API", "api"],
+      ["Skills", "skills"],
+      ["账号", "accounts"],
+    ]) {
+      fireEvent.click(screen.getByRole("button", { name }));
+      expect(screen.getByTestId("frame-tab")).toHaveTextContent(tab);
+      expect(screen.getByTestId("frame-home")).toBe(home);
+      expect(screen.getByLabelText("pending-login")).toBe(login);
+      expect(login).toHaveValue("pending");
+    }
+    fireEvent.click(screen.getByRole("button", { name: "高级" }));
+    expect(await screen.findByTestId("provider-list")).toBeVisible();
+    expect(home).not.toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "返回 FrameAI" }));
+    expect(home).toBeVisible();
+    expect(login).toHaveValue("pending");
+    expect(screen.queryByTestId("provider-list")).not.toBeInTheDocument();
+  });
+
+  it("opens settings through its keyboard shortcut and returns to FrameAI", async () => {
+    const { default: App } = await import("@/App");
+    renderApp(App, false);
+    fireEvent.keyDown(window, { key: ",", ctrlKey: true });
+    expect(await screen.findByTestId("settings-page")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "返回 FrameAI" }));
+    expect(screen.getByTestId("frame-home")).toBeVisible();
+  });
+
+  it("guards return to FrameAI when an advanced editor has unsaved changes", async () => {
     const { default: App } = await import("@/App");
     renderApp(App);
-    expect(await screen.findByTestId("native-auth-center")).toBeInTheDocument();
-    expect(screen.queryByTestId("provider-list")).not.toBeInTheDocument();
-    await waitFor(() => {
-      expect(localStorage.getItem("cc-switch-last-view")).toBe("auth");
+    fireEvent.click(sidebarApp("MCP"));
+    fireEvent.input(await screen.findByLabelText("mcp-field"), {
+      target: { value: "unsaved" },
     });
-  }, 15000);
+    fireEvent.click(screen.getByRole("button", { name: "返回 FrameAI" }));
+    expect(await screen.findByTestId("confirm-dialog")).toBeVisible();
+    expect(screen.getByTestId("mcp-editor")).toBeVisible();
+    fireEvent.click(screen.getByText("cancel-delete"));
+    expect(screen.getByTestId("mcp-editor")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "返回 FrameAI" }));
+    fireEvent.click(screen.getByText("confirm-delete"));
+    expect(screen.getByTestId("frame-home")).toBeVisible();
+    expect(screen.queryByTestId("mcp-editor")).not.toBeInTheDocument();
+  });
+
+  it("opens Codex API configuration directly from compact home", async () => {
+    const { default: App } = await import("@/App");
+    renderApp(App, false);
+    fireEvent.click(screen.getByText("configure-codex"));
+    await waitFor(() =>
+      expect(screen.getByTestId("provider-list").textContent).toContain(
+        "codex-1",
+      ),
+    );
+    expect(screen.getByRole("button", { name: "返回 FrameAI" })).toBeVisible();
+  });
+
+  it("blocks compact tab and Advanced navigation while Skills is busy", async () => {
+    const { default: App } = await import("@/App");
+    renderApp(App, false);
+    fireEvent.click(screen.getByRole("button", { name: "Skills" }));
+    fireEvent.click(await screen.findByText("skills-busy"));
+    fireEvent.click(screen.getByRole("button", { name: "账号" }));
+    fireEvent.click(screen.getByRole("button", { name: "高级" }));
+    expect(screen.getByTestId("frame-tab")).toHaveTextContent("skills");
+    expect(screen.queryByTestId("provider-list")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText("skills-idle"));
+    fireEvent.click(screen.getByRole("button", { name: "账号" }));
+    expect(screen.getByTestId("frame-tab")).toHaveTextContent("accounts");
+  });
+
+  it("retains Windows title dragging and native window controls in compact mode", async () => {
+    windowMocks.isWindows.mockReturnValue(true);
+    const { default: App } = await import("@/App");
+    renderApp(App, false);
+    const header = document.querySelector("header")!;
+    expect(header).toHaveAttribute("data-tauri-drag-region", "true");
+    const minimize = screen.getByRole("button", {
+      name: "header.windowMinimize",
+    });
+    expect(minimize).not.toHaveAttribute("data-tauri-drag-region");
+    fireEvent.click(minimize);
+    fireEvent.click(
+      screen.getByRole("button", { name: "header.windowMaximize" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "header.windowClose" }));
+    expect(windowMocks.minimize).toHaveBeenCalledOnce();
+    expect(windowMocks.toggleMaximize).toHaveBeenCalledOnce();
+    expect(windowMocks.close).toHaveBeenCalledOnce();
+  });
+
+  it("replaces compact auth with one explicit advanced auth flow", async () => {
+    localStorage.setItem("cc-switch-last-view", "auth");
+    const { default: App } = await import("@/App");
+    renderApp(App);
+    expect(await screen.findByTestId("provider-list")).toBeVisible();
+    fireEvent.click(sidebarApp("nav.auth"));
+    await waitFor(() =>
+      expect(screen.getAllByTestId("native-auth-center")).toHaveLength(1),
+    );
+    expect(screen.getByTestId("native-auth-center")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "返回 FrameAI" }));
+    expect(screen.getAllByTestId("native-auth-center")).toHaveLength(1);
+    expect(screen.getByTestId("native-auth-center")).toBeVisible();
+  });
+
+  it("preserves pending compact login across tabs and blocks shell, API and shortcut navigation", async () => {
+    const { default: App } = await import("@/App");
+    renderApp(App, false);
+    const auth = screen.getByTestId("native-auth-center");
+    auth.setAttribute("data-frame-login-busy", "true");
+    const login = screen.getByLabelText("pending-login");
+    fireEvent.change(login, { target: { value: "pending" } });
+    fireEvent.click(screen.getByRole("button", { name: "会员充值" }));
+    expect(screen.getByTestId("frame-tab")).toHaveTextContent("store");
+    expect(screen.getByTestId("native-auth-center")).toBe(auth);
+    fireEvent.click(screen.getByRole("button", { name: "高级" }));
+    fireEvent.click(screen.getByText("configure-codex"));
+    fireEvent.keyDown(window, { key: ",", ctrlKey: true });
+    expect(screen.queryByTestId("provider-list")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("settings-page")).not.toBeInTheDocument();
+    expect(toastErrorMock).toHaveBeenCalledWith("请先完成或取消当前登录。");
+    fireEvent.click(screen.getByRole("button", { name: "账号" }));
+    expect(auth).toBeVisible();
+    expect(login).toHaveValue("pending");
+    auth.removeAttribute("data-frame-login-busy");
+    fireEvent.click(screen.getByText("configure-codex"));
+    expect(await screen.findByTestId("provider-list")).toBeVisible();
+  });
+
+  it("blocks leaving advanced auth until pending login completes or is canceled", async () => {
+    const { default: App } = await import("@/App");
+    renderApp(App);
+    fireEvent.click(sidebarApp("nav.auth"));
+    const auth = await screen.findByTestId("native-auth-center");
+    auth.setAttribute("data-frame-login-busy", "true");
+    fireEvent.click(screen.getByRole("button", { name: "返回 FrameAI" }));
+    fireEvent.click(sidebarApp("Claude Code"));
+    fireEvent.click(sidebarApp("MCP"));
+    fireEvent.keyDown(window, { key: ",", ctrlKey: true });
+    expect(screen.getByTestId("native-auth-center")).toBe(auth);
+    expect(auth).toBeVisible();
+    expect(screen.queryByTestId("provider-list")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("mcp-editor")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("settings-page")).not.toBeInTheDocument();
+    expect(toastErrorMock).toHaveBeenCalledWith("请先完成或取消当前登录。");
+    auth.removeAttribute("data-frame-login-busy");
+    fireEvent.click(screen.getByRole("button", { name: "返回 FrameAI" }));
+    expect(screen.getByTestId("frame-home")).toBeVisible();
+  });
 
   it("covers basic provider flows via real hooks", async () => {
     const { default: App } = await import("@/App");

@@ -221,6 +221,25 @@ describe("AuthCenterPanel card order and visibility", () => {
     mocks.canSwitchAgy = true;
   });
 
+  it("offers a compact all-platform overview without store or advanced navigation", () => {
+    mocks.settings = {
+      visibleApps: onlyVisibleApps("claude", "codex"),
+      hiddenAuthSections: ["github_copilot"],
+    };
+    render(<AuthCenterPanel compactHome showIntro={false} />);
+    expect(screen.getByRole("heading", { name: "我的账号" })).toBeVisible();
+    expect(screen.getByRole("textbox", { name: "搜索账号" })).toBeVisible();
+    const platforms = screen.getByRole("combobox", { name: "筛选平台" });
+    expect(platforms).toHaveTextContent("全部平台");
+    expect(platforms).toHaveTextContent("Claude");
+    expect(platforms).toHaveTextContent("ChatGPT");
+    expect(platforms).not.toHaveTextContent("GitHub Copilot");
+    expect(screen.getByRole("button", { name: "添加账号" })).toBeVisible();
+    expect(screen.queryByTestId("frame-store")).not.toBeInTheDocument();
+    expect(screen.queryByText("Advanced view")).not.toBeInTheDocument();
+    expect(screen.queryByText("Account settings")).not.toBeInTheDocument();
+  });
+
   it("keeps the original ChatGPT card first on the simple sidebar home", () => {
     mocks.settings = { authSectionOrder: ["claude_official", "codex_oauth"] };
     render(<AuthCenterPanel showIntro={false} />);

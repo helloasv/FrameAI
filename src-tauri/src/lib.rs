@@ -25,6 +25,7 @@ mod error;
 #[cfg(test)]
 mod frontend_parity_tests;
 mod frame_store;
+mod frame_shop;
 mod gemini_config;
 mod gemini_mcp;
 mod grok_auth;
@@ -1647,6 +1648,8 @@ pub fn run() {
             frame_store::frame_store_load,
             frame_store::frame_store_save,
             frame_store::frame_store_open_promotion,
+            frame_shop::frame_shop_catalog,
+            frame_shop::frame_shop_request,
             commands::get_providers,
             commands::get_unreadable_providers,
             commands::get_current_provider,

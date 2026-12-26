@@ -213,7 +213,7 @@ export function FrameStore() {
             {snapshot?.settings.promotionUrl
               ? snapshot.settings.promotionUrl ===
                 "https://ai.thelinkfx.com/#catalog"
-                ? "预约指导 · ¥29 起 ↗"
+                ? "会员充值 · 人工询价 ↗"
                 : "打开推广 ↗"
               : "本地估算 · 非实时账单"}
           </span>
@@ -320,7 +320,11 @@ export function FrameStore() {
                         <article className="frame-item" key={item.id}>
                           <div className="frame-item-title">
                             <strong>{item.name}</strong>
-                            <b>{money(item.price)}</b>
+                            <b>
+                              {item.price == null
+                                ? "官网报价"
+                                : money(item.price)}
+                            </b>
                           </div>
                           <p>{item.note}</p>
                           <Button

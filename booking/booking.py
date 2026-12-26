@@ -14,9 +14,28 @@ import uuid
 
 ORIGIN = "https://ai.thelinkfx.com"
 DEFAULT_DB = "/var/lib/frameai-booking/orders.sqlite3"
-SERVICES = {"install": ("FrameAI 安装指导", 29), "setup": ("FrameAI 配置指导", 59)}
+SERVICE_IDS = (
+    "chatgpt-plus", "chatgpt-pro-100", "chatgpt-pro-200", "chatgpt-pro-500",
+    "chatgpt-go", "claude-pro", "claude-max", "claude-ultra", "google-plus",
+    "google-pro", "google-ultra-5x", "google-ultra-20x", "codex-credits", "install", "setup",
+)
+GUIDANCE_IDS = {"install", "setup"}
+SERVICES = {service: (service, {"install": 29, "setup": 59}.get(service)) for service in SERVICE_IDS}
+SCHEMA_VERSION = 2
 MAX_BODY = 1024
 RETENTION_SECONDS = 30 * 86400
+
+
+def valid_price(value):
+    return value is None or (type(value) is int and 1 <= value <= 100000)
+
+
+def cli_price(value):
+    if value == "ask":
+        return None
+    if not re.fullmatch(r"[0-9]+", value) or not valid_price(int(value)):
+        raise argparse.ArgumentTypeError("price must be a whole CNY amount from 1 to 100000, or ask")
+    return int(value)
 
 
 class InvalidBooking(ValueError):
@@ -24,6 +43,10 @@ class InvalidBooking(ValueError):
 
 
 class Conflict(ValueError):
+    pass
+
+
+class PriceChanged(Conflict):
     pass
 
 
@@ -41,10 +64,15 @@ def validate(raw):
         value = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_object)
     except (UnicodeDecodeError, ValueError, RecursionError) as exc:
         raise InvalidBooking("invalid JSON") from exc
-    if not isinstance(value, dict) or set(value) != {"service", "email", "requestId", "consent"}:
+    fields = {"service", "email", "requestId", "consent"}
+    if not isinstance(value, dict) or set(value) not in (fields, fields | {"expectedPrice"}):
         raise InvalidBooking("invalid fields")
     if not isinstance(value["service"], str) or value["service"] not in SERVICES or value["consent"] is not True:
         raise InvalidBooking("invalid service or consent")
+    if value["service"] not in GUIDANCE_IDS and "expectedPrice" not in value:
+        raise InvalidBooking("expectedPrice required")
+    if "expectedPrice" in value and not valid_price(value["expectedPrice"]):
+        raise InvalidBooking("invalid expectedPrice")
     email = value["email"]
     if not isinstance(email, str) or len(email) > 254 or email.count("@") != 1:
         raise InvalidBooking("invalid email")
@@ -78,13 +106,61 @@ class Store:
         os.close(fd)
         if os.name == "posix":
             os.chmod(self.path, 0o600)
+        self.migrate()
+
+    def migrate(self):
+        # DDL, legacy copy and version marker commit together. Concurrent startup
+        # waits for this write lock, then observes the completed version.
         with self.connection() as db:
-            db.execute("""CREATE TABLE IF NOT EXISTS orders (
+            db.execute("BEGIN IMMEDIATE")
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            if version > SCHEMA_VERSION:
+                raise ValueError("unsupported database schema")
+            if version == SCHEMA_VERSION:
+                return
+            exists = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='orders'").fetchone()
+            ids = ",".join("'" + service + "'" for service in SERVICE_IDS)
+            db.execute(f"""CREATE TABLE orders_v2 (
                 order_id TEXT PRIMARY KEY, request_id TEXT NOT NULL UNIQUE,
-                service TEXT NOT NULL CHECK(service IN ('install','setup')),
+                service TEXT NOT NULL CHECK(service IN ({ids})),
                 email TEXT NOT NULL, consent INTEGER NOT NULL CHECK(consent=1),
-                price INTEGER NOT NULL, status TEXT NOT NULL CHECK(status IN ('pending','confirmed','done','cancelled')),
-                created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)""")
+                price INTEGER CHECK(price IS NULL OR (typeof(price)='integer' AND price BETWEEN 1 AND 100000)),
+                status TEXT NOT NULL CHECK(status IN ('pending','confirmed','done','cancelled')),
+                created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+                receipt_price INTEGER CHECK(receipt_price IS NULL OR (typeof(receipt_price)='integer' AND receipt_price BETWEEN 1 AND 100000)))""")
+            if exists:
+                db.execute("""INSERT INTO orders_v2 SELECT order_id,request_id,service,email,consent,
+                              price,status,created_at,updated_at,price FROM orders""")
+                db.execute("DROP TABLE orders")
+            db.execute("ALTER TABLE orders_v2 RENAME TO orders")
+            db.execute(f"""CREATE TABLE catalog (
+                service TEXT PRIMARY KEY CHECK(service IN ({ids})),
+                price INTEGER CHECK(price IS NULL OR (typeof(price)='integer' AND price BETWEEN 1 AND 100000)))""")
+            db.executemany("INSERT INTO catalog VALUES (?,?)", [(service, SERVICES[service][1]) for service in SERVICE_IDS])
+            db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+
+    def catalog(self):
+        with self.connection() as db:
+            prices = dict(db.execute("SELECT service,price FROM catalog"))
+        return {"items": [{"id": service, "price": prices[service]} for service in SERVICE_IDS]}
+
+    def set_price(self, service, price):
+        if service not in SERVICES or not valid_price(price):
+            raise ValueError("invalid price")
+        with self.connection() as db:
+            db.execute("UPDATE catalog SET price=? WHERE service=?", (price, service))
+        return {"id": service, "price": price}
+
+    def quote(self, order_id, price):
+        if price is None or not valid_price(price):
+            raise ValueError("invalid quote")
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT * FROM orders WHERE order_id=?", (order_id,)).fetchone()
+            if row is None or row["status"] != "pending" or row["price"] is not None:
+                raise ValueError("quote requires a pending inquiry without a quote")
+            db.execute("UPDATE orders SET price=?,updated_at=? WHERE order_id=?", (price, int(time.time()), order_id))
+            return dict(db.execute("SELECT * FROM orders WHERE order_id=?", (order_id,)).fetchone())
 
     @contextlib.contextmanager
     def connection(self):
@@ -105,11 +181,13 @@ class Store:
                 if old["service"] != value["service"] or old["email"] != value["email"]:
                     raise Conflict()
                 # Idempotent response is the original receipt, even after admin updates.
-                return {"orderId": old["order_id"], "price": old["price"], "status": "pending"}, False
+                return {"orderId": old["order_id"], "price": old["receipt_price"], "status": "pending"}, False
             order_id, now = str(uuid.uuid4()), int(time.time())
-            price = SERVICES[value["service"]][1]
-            db.execute("INSERT INTO orders VALUES (?,?,?,?,?,?,?,?,?)",
-                       (order_id, value["requestId"], value["service"], value["email"], 1, price, "pending", now, now))
+            price = db.execute("SELECT price FROM catalog WHERE service=?", (value["service"],)).fetchone()[0]
+            if "expectedPrice" in value and value["expectedPrice"] != price:
+                raise PriceChanged()
+            db.execute("INSERT INTO orders VALUES (?,?,?,?,?,?,?,?,?,?)",
+                       (order_id, value["requestId"], value["service"], value["email"], 1, price, "pending", now, now, price))
             return {"orderId": order_id, "price": price, "status": "pending"}, True
 
     def prune(self, now=None):
@@ -141,6 +219,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        if self.path == "/api/catalog":
+            try:
+                return self.send_json(200, self.server.store.catalog())
+            except sqlite3.Error:
+                return self.send_json(503, {"error": "temporarily_unavailable"})
         if self.path != "/healthz":
             return self.send_json(404, {"error": "not_found"})
         try:
@@ -171,6 +254,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_json(201 if created else 200, result)
         except (InvalidBooking, TimeoutError):
             self.send_json(400, {"error": "invalid_booking"})
+        except PriceChanged:
+            self.send_json(409, {"error": "price_changed"})
         except Conflict:
             self.send_json(409, {"error": "request_conflict"})
         except sqlite3.Error:
@@ -209,6 +294,13 @@ def main(argv=None):
     update = commands.add_parser("update")
     update.add_argument("order_id")
     update.add_argument("status", choices=("confirmed", "done", "cancelled"))
+    commands.add_parser("prices")
+    price = commands.add_parser("price")
+    price.add_argument("service", choices=SERVICE_IDS)
+    price.add_argument("amount", type=cli_price)
+    quote = commands.add_parser("quote")
+    quote.add_argument("order_id")
+    quote.add_argument("amount", type=cli_price)
     commands.add_parser("prune")
     args = parser.parse_args(argv)
     if args.command != "serve":
@@ -217,6 +309,15 @@ def main(argv=None):
     if args.command == "serve":
         with BookingServer(store, args.port) as server:
             server.serve_forever()
+        return
+    if args.command == "prices":
+        print(json.dumps(store.catalog(), ensure_ascii=False))
+        return
+    if args.command == "price":
+        print(json.dumps(store.set_price(args.service, args.amount), ensure_ascii=False))
+        return
+    if args.command == "quote":
+        print(json.dumps(store.quote(args.order_id, args.amount), ensure_ascii=False))
         return
     if args.command == "prune":
         print(json.dumps({"deleted": store.prune()}))

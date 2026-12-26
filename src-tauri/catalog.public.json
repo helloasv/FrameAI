@@ -15,16 +15,14 @@
       "category": "FrameAI",
       "name": "FrameAI 安装指导",
       "note": "协助核对 Windows 环境、安装和首次启动。人工确认，本页不收款。",
-      "referenceOnly": true,
-      "price": 29
+      "referenceOnly": true
     },
     {
       "id": "frame-setup",
       "category": "FrameAI",
       "name": "FrameAI 配置指导",
       "note": "指导本人授权、查看额度和选择 Codex 直连配置。人工确认，不含订阅。",
-      "referenceOnly": true,
-      "price": 59
+      "referenceOnly": true
     },
     {
       "id": "plus",
