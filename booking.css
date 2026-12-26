@@ -27,6 +27,24 @@
 .ms .ms-eyebrow { display:block; font-size:10px; font-weight:650; color:var(--ms-sub); letter-spacing:.13em; }
 .ms .ms-refresh { font-size:12px; color:var(--ms-sub); flex:none; padding:9px 13px; border:1px solid var(--ms-stroke); border-radius:999px; }
 .ms .ms-refresh:hover,.ms .ms-help button:hover { color:var(--ms-accent); background:var(--ms-hover); }
+.ms .ms-intro-actions { display:flex; align-items:center; gap:10px; flex-wrap:wrap; justify-content:end; flex:none; }
+.ms .ms-intro-actions .ms-orders { width:auto; padding:10px 17px; font-size:13px; }
+.ms .ms-lookup { display:grid; gap:14px; margin-top:20px; }
+.ms .ms-lookup label { display:grid; gap:7px; font-size:13px; font-weight:550; }
+.ms .ms-lookup input { width:100%; min-width:0; font-size:16px; padding:12px; border:1px solid var(--ms-stroke); border-radius:12px; background:var(--ms-field); color:var(--ms-ink); }
+.ms .ms-order-status { margin-top:22px; border-top:1px solid var(--ms-stroke); padding-top:20px; }
+.ms .ms-order-status p { margin-bottom:13px; font-size:13px; overflow-wrap:anywhere; }
+.ms .ms-order-summary { font-weight:650; }
+.ms .ms-order-stage { color:var(--ms-accent); font-weight:650; }
+.ms .ms-order-next,.ms .ms-delivery,.ms .ms-support-note,.ms .ms-payment-note { color:var(--ms-sub); }
+.ms .ms-secondary { border:1px solid var(--ms-stroke); padding:10px 13px; border-radius:10px; font-size:13px; color:var(--ms-accent); }
+.ms .ms-secondary:not(:disabled):hover { background:var(--ms-hover); }
+.ms .ms-report,.ms .ms-contact-copy { margin:10px 0 15px; }
+.ms .ms-status-actions { display:flex; flex-wrap:wrap; gap:10px; }
+.ms .ms-view-order { margin-bottom:10px; }
+.ms .ms-done { background:var(--ms-field); color:var(--ms-ink); box-shadow:none; }
+.ms .ms-payment-qr { width:fit-content; max-width:100%; margin:15px auto; background:white; padding:12px; border-radius:12px; }
+.ms .ms-payment-qr svg { display:block; width:200px; max-width:100%; height:auto; }
 .ms .ms-load { font-size:13px; color:var(--ms-accent); margin:0 0 18px; }
 .ms-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:18px; }
 .ms .ms-card,.ms .ms-credit { background:var(--ms-panel); border:1px solid var(--ms-stroke); border-radius:22px; overflow:hidden; box-shadow:var(--ms-shadow); }
@@ -95,7 +113,8 @@
   .ms-grid { grid-template-columns:minmax(0,1fr); gap:15px; }
   .ms .ms-intro { margin-bottom:22px; align-items:start; }
   .ms .ms-intro p { font-size:12px; max-width:32em; }
-  .ms .ms-refresh { font-size:11px; padding:7px 10px; margin-top:24px; }
+  .ms .ms-refresh { font-size:11px; padding:7px 10px; }
+  .ms .ms-intro-actions { flex-direction:column; align-items:stretch; gap:8px; }
   .ms .ms-card { padding:0 10px 7px; }
   .ms .ms-card header { padding:19px 10px; }
   .ms .ms-card header div { display:flex; align-items:center; flex-wrap:wrap; gap:5px 11px; }
@@ -106,3 +125,7 @@
 @media (prefers-reduced-motion:reduce) {
   .ms *,.ms *::before,.ms *::after { animation:none !important; transition:none !important; scroll-behavior:auto !important; }
 }
+.ms .ms-order-key { display:flex; align-items:center; justify-content:space-between; gap:12px; margin:0 0 18px; }
+.ms .ms-order-key span { font:11px/1.45 ui-monospace,monospace; overflow-wrap:anywhere; color:var(--ms-sub); user-select:text; }
+.ms .ms-change-order { color:var(--ms-accent); white-space:nowrap; font-size:12px; padding:4px; }
+.ms .ms-receipt .ms-done { margin-top:10px; width:100%; text-align:center; }

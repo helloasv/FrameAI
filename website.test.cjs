@@ -72,7 +72,9 @@ const moduleUri = (source) =>
       assert.equal(button.querySelector(".ms-action").textContent, price === null ? "询价" : "购买");
     }
     assert.equal(document.querySelector(".ms-load").hidden, true);
-    assert.match(document.querySelector(".market-foot").textContent, /公测 4/);
+    assert.match(document.querySelector(".market-foot").textContent, /公测 5/);
+    assert.equal(document.querySelector('.ms-orders').textContent, '我的订单');
+    assert.equal(document.querySelectorAll('dialog')[1].className, 'ms-orders-modal');
     assert.equal(titles.get("claude-max"), "Claude Max 5×");
     assert.match(titles.get("codex-credits"), /250 点/);
     assert.equal(document.querySelector(".ms-intro h1").textContent, "AI 会员与点数");

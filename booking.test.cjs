@@ -522,3 +522,143 @@ test("actual transport aborts timeout then retries with the same request key", a
   assert.equal(sent[0].requestId, sent[1].requestId);
   assert.equal(f.get(".ms-receipt").hidden, false);
 });
+
+const sampleId = '12345678-1234-4234-8234-123456789abc';
+const sampleEmail = 'order@example.invalid';
+const statusBody = (stage = 'pending', extra = {}) => ({
+  orderId: sampleId, service: 'chatgpt-plus', price: 150, stage,
+  paymentUrl: stage === 'awaiting_payment' ? 'https://qr.alipay.com/ABC_123' : null,
+  contact: null, supportRequested: false, ...extra,
+});
+function lookupOrder(f) {
+  f.get('.ms-orders').click();
+  f.get('.ms-lookup-id').value = sampleId;
+  f.get('.ms-lookup-email').value = sampleEmail;
+  f.get('.ms-lookup').dispatchEvent(new f.dom.window.Event('submit', {cancelable: true}));
+}
+
+test('order status covers every stage with safe payment and concrete official verification', async t => {
+  for (const stage of ['pending', 'awaiting_payment', 'reported', 'paid', 'processing', 'done', 'cancelled', 'legacy_confirmed', 'legacy_done']) {
+    await t.test(stage, async t => {
+      const opened = [];
+      const f = await fixture(t, {status: async () => ({status: 200, body: statusBody(stage)}), openPayment: async url => opened.push(url)});
+      lookupOrder(f);
+      await tick();
+      assert.equal(f.get('.ms-order-status').hidden, false);
+      assert.match(f.get('.ms-order-summary').textContent, /ChatGPT Plus.*¥150/);
+      assert.equal(f.get('.ms-pay').hidden, stage !== 'awaiting_payment');
+      assert.equal(f.get('.ms-report').hidden, stage !== 'awaiting_payment');
+      f.get('.ms-pay').click();
+      await tick();
+      assert.equal(opened.length, stage === 'awaiting_payment' ? 1 : 0);
+      if (['paid','processing','done','legacy_done'].includes(stage)) assert.match(f.get('.ms-delivery').textContent, /ChatGPT → 设置 → 订阅/);
+      if (stage.startsWith('legacy')) assert.match(f.get('.ms-order-next').textContent, /不代表已付款|没有可核实/);
+      if (stage === 'reported') assert.match(f.get('.ms-order-next').textContent, /上报不代表已付款.*勿重复付款/);
+      assert.equal(f.get('.ms-contact-copy').hidden, true);
+    });
+  }
+});
+
+test('order lookup errors and unsafe replies never expose payment or stale status', async t => {
+  const cases = [404, 409, 429, 400, 503,
+    statusBody('awaiting_payment', {paymentUrl:'https://qr.alipay.com/ABC_123\n'}),
+    statusBody('awaiting_payment', {paymentUrl:'https://qr.alipay.com/ABC_123?x=1'}),
+    statusBody('awaiting_payment', {paymentUrl:'https://qr.alipay.com.evil.invalid/ABC_123'}),
+    statusBody('awaiting_payment', {paymentUrl:'javascript:alert(1)'}),
+    statusBody('awaiting_payment', {paymentUrl:'https://qr.alipay.com/short'}),
+    statusBody('awaiting_payment', {price:null}),
+    statusBody('paid', {paymentUrl:'https://qr.alipay.com/ABC_123'}),
+    statusBody('unknown'), statusBody('pending', {orderId:'other'}),
+    statusBody('pending', {supportRequested:'yes'}), statusBody('pending', {contact:{kind:'phone',value:'123'}}),
+  ];
+  for (const [index, result] of cases.entries()) await t.test(String(index), async t => {
+    let first = true;
+    const f = await fixture(t, {status: async () => {
+      if (first) {first = false; return {status:200, body:statusBody('awaiting_payment')};}
+      return typeof result === 'number' ? {status:result} : {status:200, body:result};
+    }});
+    lookupOrder(f); await tick();
+    assert.equal(f.get('.ms-pay').hidden, false);
+    f.get('.ms-status-refresh').click(); await tick();
+    assert.equal(f.get('.ms-order-status').hidden, true);
+    assert.equal(f.get('.ms-lookup-error').hidden, false);
+    assert.equal(f.get('.ms-payment-qr').childElementCount, 0);
+  });
+});
+
+test('support and payment reports deduplicate pending requests and reflect only server stages', async t => {
+  const gate = deferred(), sent = [];
+  const f = await fixture(t, {status: async input => {
+    sent.push({...input});
+    if (input.action === 'support') return gate.promise;
+    return {status:200, body:statusBody(input.action === 'reported' ? 'reported' : 'awaiting_payment')};
+  }});
+  lookupOrder(f); await tick();
+  f.get('.ms-report').click(); f.get('.ms-report').click(); await tick();
+  assert.deepEqual(sent.map(x => x.action), ['read','reported']);
+  assert.equal(f.get('.ms-pay').hidden, true);
+  f.get('.ms-support').click(); f.get('.ms-support').click();
+  assert.equal(sent.length, 3);
+  gate.resolve({status:200, body:statusBody('reported', {supportRequested:true, contact:{kind:'wechat',value:'support-example'}})});
+  await tick();
+  assert.match(f.get('.ms-support-note').textContent, /管理员待办.*下单邮箱/);
+  assert.equal(f.get('.ms-support').disabled, true);
+  assert.equal(f.get('.ms-contact').textContent, '客服微信：support-example');
+  assert.deepEqual(sent[0], {orderId:sampleId,email:sampleEmail,action:'read'});
+  assert.equal(f.dom.window.localStorage.length, 0);
+  assert.equal(f.dom.window.sessionStorage.length, 0);
+  assert.equal(f.dom.window.location.search, '');
+});
+
+test('receipt opens its exact order, close/reopen retains only page memory, stale replies stay closed', async t => {
+  const sent = [], gate = deferred();
+  const f = await fixture(t, {submit:async () => response(29,201,{orderId:sampleId}), status: input => {sent.push(input); return gate.promise;}});
+  await f.shop.refresh(); f.open('install'); f.fill(); f.send(); await tick();
+  f.get('.ms-view-order').click();
+  assert.equal(f.get('dialog').open, false);
+  assert.equal(f.get('.ms-orders-modal').open, true);
+  assert.deepEqual(sent[0], {orderId:sampleId,email:'example@example.invalid',action:'read'});
+  f.get('.ms-orders-close').click();
+  assert.equal(f.get('.ms-lookup-email').value, '');
+  gate.resolve({status:200,body:statusBody()}); await tick();
+  assert.equal(f.get('.ms-order-status').hidden, true);
+  f.get('.ms-orders').click(); await tick();
+  assert.equal(f.get('.ms-lookup-email').value, 'example@example.invalid');
+  f.shop.destroy();
+  assert.equal(f.get('#membership').childElementCount, 0);
+});
+
+test('official result guide matches service and contact is rendered as plain text', async t => {
+  for (const [service, guide] of [['claude-pro',/Claude → 设置 → Billing/],['google-pro',/Google One → 会员方案/],['codex-credits',/Codex → 用量 \/ 点数/],['install',/查收下单邮箱/]]) await t.test(service, async t => {
+    const f = await fixture(t,{status:async () => ({status:200,body:statusBody('done',{service,contact:{kind:'email',value:'<img src=x onerror=alert(1)>'}})})});
+    lookupOrder(f); await tick();
+    assert.match(f.get('.ms-delivery').textContent, guide);
+    assert.match(f.get('.ms-contact').textContent, /<img/);
+    assert.equal(f.get('img[src=x]'), null);
+  });
+});
+
+test('orders deep link works without catalog and actual status transport omits identity from URL', async t => {
+  const calls = [];
+  const f = await boot(t, '?orders=1&service=setup', async (url,options) => {
+    calls.push([url, options]);
+    return url === '/api/catalog' ? {status:503,ok:false} : {status:200,ok:true,json:async () => statusBody('awaiting_payment')};
+  });
+  assert.equal(f.get('dialog').open, false);
+  assert.equal(f.get('.ms-orders-modal').open, true);
+  f.get('.ms-lookup-id').value=sampleId; f.get('.ms-lookup-email').value=sampleEmail;
+  f.get('.ms-lookup').dispatchEvent(new f.dom.window.Event('submit',{cancelable:true})); await tick();
+  assert.equal(calls[1][0],'/api/order-status');
+  assert.equal(calls[1][1].credentials,'omit');
+  assert.equal(calls[1][1].cache,'no-store');
+  assert.equal(calls[1][1].method,'POST');
+  assert.deepEqual(JSON.parse(calls[1][1].body),{orderId:sampleId,email:sampleEmail,action:'read'});
+  let clicked;
+  f.dom.window.HTMLAnchorElement.prototype.click = function () {clicked = this;};
+  f.get('.ms-pay').click(); await tick();
+  assert.equal(clicked.href,'https://qr.alipay.com/ABC_123');
+  assert.equal(clicked.target,'_blank');
+  assert.equal(clicked.rel,'noopener noreferrer');
+  assert.equal(clicked.referrerPolicy,'no-referrer');
+  assert.equal(f.dom.window.location.search,'?orders=1&service=setup');
+});
