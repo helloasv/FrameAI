@@ -2,7 +2,7 @@
 
 **一个管理本人 AI 编程工具账号、配置与额度的 Windows 桌面工作台。**
 
-[官网与套餐目录](https://ai.thelinkfx.com/) · [下载 Windows 公测版](https://github.com/helloasv/FrameAI/releases) · [使用说明](README_ZH.md) · [构建与发布](PROJECT_STATE.md) · [MIT](LICENSE)
+[官网与指导预约](https://ai.thelinkfx.com/) · [下载 Windows 公测版](https://github.com/helloasv/FrameAI/releases) · [使用说明](README_ZH.md) · [构建与发布](PROJECT_STATE.md) · [MIT](LICENSE)
 
 FrameAI 以 [CC Switch v4.0.62](https://github.com/farion1231/cc-switch/tree/v4.0.62) 为基础。桌面端沿用上游的授权中心、服务商配置、账号用量和托盘。首次打开时优先展示 ChatGPT，保留 Claude、Antigravity 等现有入口。
 
@@ -10,10 +10,10 @@ FrameAI 以 [CC Switch v4.0.62](https://github.com/farion1231/cc-switch/tree/v4.
 
 1. 下载 Windows x64 压缩包与 `SHA256SUMS.txt`，校验文件，完整解压后打开 `FrameAI.exe`。本轮是未签名的公测版，需要 Microsoft Edge WebView2 运行时。
 2. 在 **授权中心 → ChatGPT → 添加账号** 使用本人的官方授权。无需预填邮箱、别名或套餐。按页面提示在浏览器完成登录，再回到授权中心查询额度。
-3. 切换前先保存工作。设置默认账号、选择官方供应商和已打开的 Codex 窗口实际加载新账号是不同的状态。客户端提示配置过期时，按提示核实或重新启动，并在客户端确认当前账号。
+3. 先保存工作。在 Codex 直连模式下，点账号旁的 **应用到 Codex**，有多张匹配的官方卡时选择其一。此操作更新配置。已经打开的 Codex 可能需要彻底退出再重新打开，请在 Codex 中核对身份。
 4. **产品目录** 可按名称或分类查找。**推广设置** 可改标题与 HTTPS 链接，清空链接时打开本地目录。默认入口为 FrameAI 官网。
 
-桌面软件免费，第三方订阅、API 和服务商收费单独结算。公开目录不包含私人采购价和客户资料。网站不收集登录信息。
+桌面软件免费。[安装指导 ¥29、配置指导 ¥59](https://ai.thelinkfx.com/#catalog) 为可选的人工服务。官网提交预约时只需选择服务、提供联系邮箱并同意保存信息，收到预约号后等待人工联系，网页无在线扣款。第三方订阅和 API 独立计费。使用桌面端的身份或额度功能无需提交预约。
 
 ## 公测范围
 

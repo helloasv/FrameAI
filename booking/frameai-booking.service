@@ -1,0 +1,32 @@
+[Unit]
+Description=FrameAI booking collector (loopback only)
+After=network.target
+
+[Service]
+Type=simple
+User=frameai-booking
+Group=frameai-booking
+WorkingDirectory=/opt/frameai-booking
+Environment=FRAMEAI_DB=/var/lib/frameai-booking/orders.sqlite3
+ExecStart=/usr/bin/python3 /opt/frameai-booking/booking.py serve
+Restart=on-failure
+RestartSec=3
+UMask=0077
+StateDirectory=frameai-booking
+StateDirectoryMode=0700
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/frameai-booking
+RestrictAddressFamilies=AF_INET AF_UNIX
+CapabilityBoundingSet=
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+LimitNOFILE=256
+TasksMax=64
+MemoryMax=128M
+
+[Install]
+WantedBy=multi-user.target

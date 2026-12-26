@@ -344,6 +344,9 @@ function useQuotaKeepLastGood<T extends SubscriptionQuota>(
   lastGoodRef.current.snap = lastGood;
   return {
     ...query,
+    // A transient 429/5xx can resolve normally while the display cache retains
+    // the previous success. The account picker must not present that as live.
+    usingPreviousQuota: Boolean(data?.success && !query.data?.success),
     /** 只手动查询、还没查过：给界面放「点刷新查询额度」 */
     manualIdle: isManualIdle(policy, query),
     data:

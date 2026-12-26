@@ -1,6 +1,15 @@
 {
   "frameai": {
-    "accountNotice": "在下方 ChatGPT 卡片点击「添加账号」，使用本人 OpenAI 账号完成官方授权。选择供应商可能同步目标客户端配置；更换供应商后，正在运行的客户端可能需要重启。",
+    "authHome": {
+      "refreshFailed": "未获得最新额度，请稍后重试。",
+      "back": "返回账号",
+      "otherServices": "其他平台",
+      "settings": "账号设置",
+      "advanced": "高级视图",
+      "remaining": "剩余",
+      "quotaUnavailable": "额度暂不可用"
+    },
+    "accountNotice": "在 ChatGPT 卡片点「添加账号」，通过官方页面授权。直连模式下点「应用到 Codex」更新配置。已打开的 Codex 可能需要重启。",
     "upstreamCredit": "基于 CC Switch v4.0.62 · MIT 许可证"
   },
   "common": {

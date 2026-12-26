@@ -12,6 +12,10 @@ const mocks = vi.hoisted(() => ({
   useXaiOauth: vi.fn(),
 }));
 
+vi.mock("@/components/providers/forms/hooks/useCodexAccountApply", () => ({
+  useCodexAccountApply: () => () => ({}),
+}));
+
 vi.mock("@/lib/query/accountPlans", () => ({
   useAccountQuotaPlans: () => ({}),
 }));

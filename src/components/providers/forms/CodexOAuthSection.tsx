@@ -19,6 +19,7 @@ import {
   type ManagedAccountRemoveTarget,
 } from "./ManagedAccountRemoveDialog";
 import { useManagedAccountUsers } from "./hooks/useManagedAccountUsers";
+import { useCodexAccountApply } from "./hooks/useCodexAccountApply";
 import CodexOauthAccountQuota from "@/components/CodexOauthAccountQuota";
 import { cn } from "@/lib/utils";
 import { useAccountQuotaPlans } from "@/lib/query/accountPlans";
@@ -121,6 +122,16 @@ export const CodexOAuthSection: React.FC<CodexOAuthSectionProps> = ({
     refetchStatus,
   } = useCodexOauth(loginMethod);
   const accountUsers = useManagedAccountUsers("codex_oauth", defaultAccountId);
+  const accountApply = useCodexAccountApply(
+    !isStatusSuccess ||
+      isAddingAccount ||
+      isPolling ||
+      isRemovingAccount ||
+      isSettingDefaultAccount,
+    accounts
+      .filter((account) => !account.reauth_required)
+      .map((account) => account.id),
+  );
   const [removeTarget, setRemoveTarget] =
     React.useState<ManagedAccountRemoveTarget | null>(null);
 
@@ -444,6 +455,7 @@ export const CodexOAuthSection: React.FC<CodexOAuthSectionProps> = ({
           ].filter(Boolean),
       isDefault: defaultAccountId === account.id,
       needsReauth,
+      ...accountApply(account.id, needsReauth),
       users: accountUsers([account.id]),
       quota:
         showAccountQuota && !needsReauth ? (

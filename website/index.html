@@ -9,25 +9,63 @@
   <title>FrameAI · 让 AI 工作，各就其位</title>
   <link rel="icon" href="logo.svg" type="image/svg+xml">
   <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="booking.css">
   <script src="app.js" defer></script>
+  <script src="booking.js" defer></script>
 </head>
 <body>
-  <header class="site-header"><a class="brand" href="#home" aria-label="FrameAI 首页"><img src="logo.svg" alt="" width="32" height="32">FrameAI<span class="brand-tag">桌面工作台</span></a><nav aria-label="主导航"><a href="#workspace">工作台</a><a href="#catalog">产品与方案</a><a href="#download">下载</a><a class="nav-source" href="https://github.com/helloasv/FrameAI" target="_blank" rel="noopener noreferrer">GitHub ↗</a></nav></header>
+  <header class="site-header"><a class="brand" href="#home" aria-label="FrameAI 首页"><img src="logo.svg" alt="" width="32" height="32">FrameAI<span class="brand-tag">桌面工作台</span></a><nav aria-label="主导航"><a href="#workspace">工作台</a><a href="#catalog">预约指导</a><a href="#download">下载</a><a class="nav-source" href="https://github.com/helloasv/FrameAI" target="_blank" rel="noopener noreferrer">GitHub ↗</a></nav></header>
   <main id="home">
     <section class="hero section-wrap">
-      <div class="hero-copy"><div class="eyebrow"><span class="live-dot"></span>为 Windows 上的 AI 工作而生</div><h1>多个 AI 账号，<br><span>一个工作台。</span></h1><p class="hero-description">把 AI 工具配置、自己的账号与可用额度，放在一个清晰的桌面工作台。少一点来回寻找，多一点专注创作。</p><div class="hero-actions"><a class="button primary" href="#download">下载 FrameAI <span aria-hidden="true">↓</span></a><a class="text-link" href="#workspace">看看工作台 <span aria-hidden="true">↗</span></a></div><div class="hero-meta"><span>Windows x64</span><i></i><span>MIT 开源</span><i></i><span>桌面软件免费</span></div></div>
+      <div class="hero-copy"><div class="eyebrow"><span class="live-dot"></span>为 Windows 上的 AI 工作而生</div><h1>多个 AI 账号，<br><span>一个工作台。</span></h1><p class="hero-description">通过官方页面添加账号，在一处查看各账号的剩余额度。需要帮助时，可以预约一对一安装或配置指导。</p><div class="hero-actions"><a class="button primary" href="#download">下载 FrameAI <span aria-hidden="true">↓</span></a><a class="text-link" href="#catalog">预约指导 <span aria-hidden="true">↗</span></a></div><div class="hero-meta"><span>Windows x64</span><i></i><span>MIT 开源</span><i></i><span>桌面软件免费</span></div></div>
       <div class="hero-art" aria-hidden="true"><div class="orbit orbit-one"></div><div class="orbit orbit-two"></div><div class="tool-tile tile-a">C<span>Claude</span></div><div class="tool-tile tile-b">✳<span>ChatGPT</span></div><div class="tool-tile tile-c">G<span>Google</span></div><div class="center-tile"><img src="logo.svg" width="88" height="88" alt=""><span>FrameAI</span></div><div class="art-note"><span class="live-dot"></span>YOUR TOOLS. YOUR WORKSPACE.</div></div>
     </section>
     <section id="workspace" class="workspace-section section-wrap">
-      <div class="section-heading"><div><div class="eyebrow">01 / 一眼看清，随手管理</div><h2>工作有条理，思路更自由。</h2></div><p>一个统一入口，连接你熟悉的工具。<br>以下为交互示意，数据均为合成演示。</p></div>
-      <div class="desktop-preview"><div class="window-bar"><div class="window-title"><img src="logo.svg" width="19" height="19" alt="">FrameAI <span>工作台预览</span></div><div class="window-controls" aria-hidden="true">−　□　×</div></div><div class="preview-shell"><aside class="preview-sidebar"><div class="sidebar-caption">工作空间</div><div class="sidebar-item selected"><span>◫</span>总览</div><div class="sidebar-item"><span>⌘</span>工具配置</div><div class="sidebar-item"><span>◎</span>账号管理</div><div class="sidebar-item"><span>▥</span>用量与额度</div><div class="sidebar-bottom"><span class="small-avatar">F</span><div>本地工作空间<small>为自己的工作而设</small></div></div></aside><div class="preview-main"><div class="preview-heading"><div><span class="mini-label">WORKSPACE / OVERVIEW</span><h3>今天，准备好开始了吗？</h3></div><span class="demo-label">演示数据</span></div><div class="summary-grid"><div><span>已整理的工具</span><strong>4 <small>个</small></strong><em>随时找到常用配置</em></div><div><span>自己的账号</span><strong>3 <small>个</small></strong><em>按平台分别管理</em></div><div><span>额度信息</span><strong class="summary-text">按来源显示</strong><em>可用性取决于服务商</em></div></div><div class="preview-tabs" role="tablist" aria-label="工作台演示"><button id="tab-accounts" role="tab" aria-selected="true" aria-controls="preview-content" data-preview="accounts">账号概览</button><button id="tab-usage" role="tab" aria-selected="false" aria-controls="preview-content" data-preview="usage" tabindex="-1">用量与额度</button></div><div id="preview-content" role="tabpanel" aria-labelledby="tab-accounts" tabindex="0"></div><div class="preview-footnote"><span class="live-dot"></span>仅展示产品布局；没有连接账号，也没有查询真实额度。</div></div></div></div>
-      <div class="feature-strip"><article><span class="feature-number">01</span><h3>配置集中，切换有序</h3><p>整理不同工具的服务配置，让工作环境更容易理解与维护。</p></article><article><span class="feature-number">02</span><h3>登录走官方流程</h3><p>使用自己的账号，通过原生授权中心打开官方浏览器登录。</p></article><article><span class="feature-number">03</span><h3>状态带着来源看</h3><p>额度按平台能力显示，未知或不可用时明确说明，不推算余额。</p></article></div>
+      <div class="section-heading"><div><div class="eyebrow">01 / 一眼看清，随手管理</div><h2>添加账号，查看剩余额度。</h2></div><p>一个统一入口，连接你熟悉的工具。<br>以下为交互示意，数据均为合成演示。</p></div>
+      <div class="desktop-preview"><div class="window-bar"><div class="window-title"><img src="logo.svg" width="19" height="19" alt="">FrameAI <span>工作台预览</span></div><div class="window-controls" aria-hidden="true">−　□　×</div></div><div class="preview-shell"><aside class="preview-sidebar"><div class="sidebar-caption">工作空间</div><div class="sidebar-item selected"><span>◫</span>总览</div><div class="sidebar-item"><span>⌘</span>工具配置</div><div class="sidebar-item"><span>◎</span>账号管理</div><div class="sidebar-item"><span>▥</span>用量与额度</div><div class="sidebar-bottom"><span class="small-avatar">F</span><div>本地工作空间<small>为自己的工作而设</small></div></div></aside><div class="preview-main"><div class="preview-heading"><div><span class="mini-label">WORKSPACE / OVERVIEW</span><h3>今天，准备好开始了吗？</h3></div><span class="demo-label">演示数据</span></div><div class="summary-grid"><div><span>已整理的工具</span><strong>4 <small>个</small></strong><em>随时找到常用配置</em></div><div><span>自己的账号</span><strong>3 <small>个</small></strong><em>按平台分别管理</em></div><div><span>额度信息</span><strong class="summary-text">按来源显示</strong><em>可用性取决于服务商</em></div></div><div class="preview-tabs" role="tablist" aria-label="工作台演示"><button id="tab-accounts" role="tab" aria-selected="true" aria-controls="preview-content" data-preview="accounts">账号概览</button><button id="tab-usage" role="tab" aria-selected="false" aria-controls="preview-content" data-preview="usage" tabindex="-1">用量与额度</button></div><div id="preview-content" role="tabpanel" aria-labelledby="tab-accounts" tabindex="0"></div><div class="preview-footnote"><span class="live-dot"></span>仅展示模拟数据，没有连接账号。</div></div></div></div>
+      <div class="feature-strip"><article><span class="feature-number">01</span><h3>应用到 Codex</h3><p>直连模式下，选定账号更新配置。已打开的 Codex 可能需要退出重开。</p></article><article><span class="feature-number">02</span><h3>登录走官方流程</h3><p>使用自己的账号，通过原生授权中心打开官方浏览器登录。</p></article><article><span class="feature-number">03</span><h3>分账号看额度</h3><p>额度按平台能力显示，未知或不可用时明确说明，不推算余额。</p></article></div>
     </section>
-    <section id="catalog" class="catalog-section"><div class="section-wrap"><div class="section-heading"><div><div class="eyebrow">02 / 找到适合你的工具</div><h2>软件归软件，订阅归平台。</h2></div><p>FrameAI 免费开源。第三方方案为参考目录，<br>订阅、价格与计费均以平台官方信息为准。</p></div><div class="catalog-toolbar"><div class="filters" role="group" aria-label="按工具筛选"><button class="active" data-filter="all" aria-pressed="true">全部</button><button data-filter="desktop" aria-pressed="false">FrameAI</button><button data-filter="chatgpt" aria-pressed="false">ChatGPT</button><button data-filter="claude" aria-pressed="false">Claude</button><button data-filter="google" aria-pressed="false">Google / Antigravity</button><button data-filter="api" aria-pressed="false">Codex / API</button></div><label class="search-box"><span aria-hidden="true">⌕</span><input id="plan-search" type="search" placeholder="搜索工具或方案" aria-label="搜索工具或方案"></label></div><div id="plan-count" class="result-count" aria-live="polite"></div><div id="plan-grid" class="plan-grid"></div><p class="catalog-note">目录不提供代购、共享账号或充值。第三方服务的可用地区、使用限制和授权范围，请在购买前查看官方说明。</p></div></section>
-    <section id="download" class="download-section section-wrap"><div class="download-card"><div><div class="eyebrow">03 / 从自己的桌面开始</div><h2>下载 FrameAI 桌面版</h2><p>FrameAI 4.0.62 公测版 · Windows x64<br>开源免费 · MIT 许可 · 未签名 ZIP</p><div class="download-actions"><a class="button primary" href="downloads/FrameAI-CC-4.0.62-win-x64.zip" download>下载 Windows 版 <span aria-hidden="true">↓</span></a><a class="text-link" href="downloads/SHA256SUMS.txt">SHA256 校验文件 ↗</a></div></div><div class="download-info"><span class="mini-label">开始前，请留意</span><ol><li>需要 Windows x64 和 WebView2 运行时。先核对 SHA256，再解压并打开 FrameAI.exe。</li><li>在「授权中心」选择 ChatGPT，点「添加账号」，按官方页面提示完成授权。</li><li>额度由服务商提供。切换前保存工作，已打开的 Codex 可能需要重启。</li></ol><p>网站不接收登录信息。公测版已通过模拟测试，尚未实测真实账号登录、额度和桌面切换。</p></div></div></section>
+    <section id="catalog" class="booking-section section-wrap" aria-labelledby="booking-heading">
+      <div class="section-heading">
+        <div><div class="eyebrow">02 / FrameAI 人工服务</div><h2 id="booking-heading">需要帮忙？预约一次指导。</h2></div>
+        <p>软件永久免费。仅人工指导收费，价格为每次服务的总价。<br>不含第三方订阅，也无需交出账号、密码或验证码。</p>
+      </div>
+      <form id="booking" class="booking-card" method="post" action="/api/bookings">
+        <fieldset class="services">
+          <legend>选择服务</legend>
+          <label class="service">
+            <input type="radio" name="service" value="install" checked>
+            <span><strong>FrameAI 安装指导</strong><small>核对 Windows 环境、下载与解压，协助完成首次启动。</small></span>
+            <b>¥29</b>
+          </label>
+          <label class="service">
+            <input type="radio" name="service" value="setup">
+            <span><strong>FrameAI 配置指导</strong><small>指导你自行完成官方授权、查看额度并选择 Codex 直连配置。</small></span>
+            <b>¥59</b>
+          </label>
+        </fieldset>
+        <div class="booking-fields">
+          <label for="booking-email">联系邮箱</label>
+          <input id="booking-email" type="email" required maxlength="254" placeholder="name@example.com" autocomplete="email">
+          <p class="booking-hint">提交后获得预约号。我们会通过邮件与你确认时间和费用，本页不收款。</p>
+          <label class="consent"><input id="booking-consent" type="checkbox" required><span>同意 FrameAI 为处理本次预约保存邮箱及订单信息。记录满 30 天后，在次日例行清理时删除。</span></label>
+          <button id="book" class="button primary" type="submit" disabled>提交预约 · ¥29</button>
+          <p id="booking-error" role="alert" hidden></p>
+        </div>
+      </form>
+      <div id="booking-success" class="booking-success" hidden tabindex="-1" role="status">
+        <div class="eyebrow">已收到预约 · 待人工确认</div>
+        <h3 id="booking-summary"></h3><p>预约号 <strong id="booking-id"></strong></p>
+        <p>请保存预约号并留意联系邮箱。尚未扣款。请勿发送密码、验证码或登录凭据。</p>
+        <button type="button" class="text-link" id="book-again">再预约一项服务 ↗</button>
+      </div>
+      <noscript>提交预约需要启用 JavaScript。你仍可直接免费下载软件。</noscript>
+    </section>
+    <section id="tools" class="catalog-section"><div class="section-wrap"><div class="section-heading"><div><div class="eyebrow">03 / 工具与方案</div><h2>查看各平台的官方方案。</h2></div><p>FrameAI 免费开源。第三方方案为参考目录，<br>订阅、价格与计费均以平台官方信息为准。</p></div><div class="catalog-toolbar"><div class="filters" role="group" aria-label="按工具筛选"><button class="active" data-filter="all" aria-pressed="true">全部</button><button data-filter="desktop" aria-pressed="false">FrameAI</button><button data-filter="chatgpt" aria-pressed="false">ChatGPT</button><button data-filter="claude" aria-pressed="false">Claude</button><button data-filter="google" aria-pressed="false">Google / Antigravity</button><button data-filter="api" aria-pressed="false">Codex / API</button></div><label class="search-box"><span aria-hidden="true">⌕</span><input id="plan-search" type="search" placeholder="搜索工具或方案" aria-label="搜索工具或方案"></label></div><div id="plan-count" class="result-count" aria-live="polite"></div><div id="plan-grid" class="plan-grid"></div><p class="catalog-note">目录不提供代购、共享账号或充值。第三方服务的可用地区、使用限制和授权范围，请在购买前查看官方说明。</p></div></section>
+    <section id="download" class="download-section section-wrap"><div class="download-card"><div><div class="eyebrow">04 / 下载与安装</div><h2>下载 FrameAI 桌面版</h2><p>FrameAI 4.0.62 公测 2 · Windows x64<br>开源免费 · MIT 许可 · 未签名 ZIP</p><div class="download-actions"><a class="button primary" href="downloads/FrameAI-CC-4.0.62-win-x64.zip" download>下载 Windows 版 <span aria-hidden="true">↓</span></a><a class="text-link" href="downloads/SHA256SUMS.txt">SHA256 校验文件 ↗</a></div></div><div class="download-info"><span class="mini-label">开始前，请留意</span><ol><li>需要 Windows x64 和 WebView2 运行时。先核对 SHA256，再解压并打开 FrameAI.exe。</li><li>在 ChatGPT 卡片点「添加账号」，通过官方页面授权。直连模式下点「应用到 Codex」更新配置。</li><li>额度由服务商提供。切换前保存工作，已打开的 Codex 可能需要重启。</li></ol><p>网站不接收登录信息。公测版已通过模拟测试，尚未实测真实账号登录、额度和桌面切换。</p></div></div></section>
     <section id="opensource" class="opensource section-wrap"><img src="logo.svg" width="42" height="42" alt=""><div><h2>开放的代码，清楚的来处。</h2><p>FrameAI 基于 <a href="https://github.com/farion1231/cc-switch" target="_blank" rel="noopener noreferrer">CC Switch</a> 的 MIT 开源代码开发，保留上游署名与许可证。感谢开源社区。</p></div><a class="source-download text-link" href="downloads/FrameAI-CC-4.0.62-source.zip" download>下载 MIT 源码 ↓</a><a id="project-repository" class="text-link" hidden>GitHub ↗</a></section>
   </main>
-  <footer class="site-footer section-wrap"><a class="brand" href="#home"><img src="logo.svg" width="24" height="24" alt="">FrameAI</a><p>让 AI 工作，各就其位。</p><span>本地静态页面 · 无跟踪 · 无在线收款</span></footer>
+  <footer class="site-footer section-wrap"><a class="brand" href="#home"><img src="logo.svg" width="24" height="24" alt="">FrameAI</a><p>让 AI 工作，各就其位。</p><span>仅预约时提交联系信息 · 无在线收款</span></footer>
   <noscript><p class="noscript">启用 JavaScript 可查看方案筛选和演示切换。Windows 下载与源码链接始终可用。</p></noscript>
 </body>
 </html>

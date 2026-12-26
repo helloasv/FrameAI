@@ -60,6 +60,30 @@ beforeEach(() => {
 });
 
 describe("FrameStore", () => {
+  it("opens the chosen service on the public booking page without sending account data", async () => {
+    mockedInvoke.mockResolvedValueOnce({
+      settings,
+      internalCatalog: false,
+      items: [
+        {
+          ...baseItem,
+          id: "frame-setup",
+          category: "FrameAI",
+          name: "配置指导",
+          price: 59,
+          referenceOnly: true,
+        },
+      ],
+    });
+    render(<FrameStore />);
+    fireEvent.click(await screen.findByRole("button", { name: /合成目录/ }));
+    expect(screen.getByText("¥59.00")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /预约指导/ }));
+    expect(mockedInvoke).toHaveBeenCalledWith("open_external", {
+      url: "https://ai.thelinkfx.com/?service=setup#catalog",
+    });
+  });
+
   it("opens the catalog by default, filters items and keeps references read only", async () => {
     render(<FrameStore />);
     const banner = await screen.findByRole("button", { name: /合成目录/ });

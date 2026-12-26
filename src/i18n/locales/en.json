@@ -1,5 +1,14 @@
 {
   "frameai": {
+    "authHome": {
+      "refreshFailed": "No fresh quota. Try again later.",
+      "back": "Back to accounts",
+      "otherServices": "Other services",
+      "settings": "Account settings",
+      "advanced": "Advanced view",
+      "remaining": "Remaining",
+      "quotaUnavailable": "Quota unavailable"
+    },
     "accountNotice": "Use Add account in the ChatGPT card below to authorize your own OpenAI account. Selecting a provider can sync the target client settings; an active client may need restarting after a provider change.",
     "upstreamCredit": "Based on CC Switch v4.0.62 · MIT License"
   },

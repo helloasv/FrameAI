@@ -13,6 +13,10 @@ const mocks = vi.hoisted(() => ({
   accountUsers: vi.fn(),
 }));
 
+vi.mock("@/components/providers/forms/hooks/useCodexAccountApply", () => ({
+  useCodexAccountApply: () => () => ({}),
+}));
+
 vi.mock("@/components/frameai/frame-store", () => ({
   FrameStore: () => null,
 }));

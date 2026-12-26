@@ -475,7 +475,10 @@ export const useDeleteProviderMutation = (appId: AppId) => {
   });
 };
 
-export const useSwitchProviderMutation = (appId: AppId) => {
+export const useSwitchProviderMutation = (
+  appId: AppId,
+  options?: { reportErrors?: boolean },
+) => {
   const queryClient = useQueryClient();
   const { t } = useTranslation();
 
@@ -538,6 +541,7 @@ export const useSwitchProviderMutation = (appId: AppId) => {
       }
     },
     onError: (error: Error) => {
+      if (options?.reportErrors === false) return;
       const detail = extractErrorMessage(error) || t("common.unknown");
 
       toast.error(

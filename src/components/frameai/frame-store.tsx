@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
+import { settingsApi } from "@/lib/api/settings";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -210,7 +211,10 @@ export function FrameStore() {
           </strong>
           <span className="frame-promo-sub">
             {snapshot?.settings.promotionUrl
-              ? "打开推广 ↗"
+              ? snapshot.settings.promotionUrl ===
+                "https://ai.thelinkfx.com/#catalog"
+                ? "预约指导 · ¥29 起 ↗"
+                : "打开推广 ↗"
               : "本地估算 · 非实时账单"}
           </span>
         </span>
@@ -306,6 +310,40 @@ export function FrameStore() {
                     </p>
                   )}
                   {items.map((item) => {
+                    if (
+                      item.id === "frame-install" ||
+                      item.id === "frame-setup"
+                    ) {
+                      const service =
+                        item.id === "frame-install" ? "install" : "setup";
+                      return (
+                        <article className="frame-item" key={item.id}>
+                          <div className="frame-item-title">
+                            <strong>{item.name}</strong>
+                            <b>{money(item.price)}</b>
+                          </div>
+                          <p>{item.note}</p>
+                          <Button
+                            type="button"
+                            variant="neutral"
+                            size="compact"
+                            onClick={() =>
+                              void settingsApi
+                                .openExternal(
+                                  `https://ai.thelinkfx.com/?service=${service}#catalog`,
+                                )
+                                .catch(() =>
+                                  setError(
+                                    "无法打开预约页，请访问 ai.thelinkfx.com。",
+                                  ),
+                                )
+                            }
+                          >
+                            预约指导 ↗
+                          </Button>
+                        </article>
+                      );
+                    }
                     const local = settings.overrides[item.id];
                     const cost =
                       local?.cost ??

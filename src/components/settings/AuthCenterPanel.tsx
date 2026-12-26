@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useRef, type ReactNode } from "react";
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { CopilotAuthSection } from "@/components/providers/forms/CopilotAuthSection";
 import { CodexOAuthSection } from "@/components/providers/forms/CodexOAuthSection";
@@ -17,6 +24,7 @@ import { AutoQuotaToggle } from "@/components/settings/auth/AutoQuotaToggle";
 import { resolveAuthSections } from "@/components/settings/auth/authSectionOrder";
 import { FrameStore } from "@/components/frameai/frame-store";
 import { useSettingsQuery } from "@/lib/query";
+import { Button } from "@/components/ui/button";
 
 interface AuthCenterPanelProps {
   authScrollTarget?: AuthCenterTarget | null;
@@ -129,6 +137,32 @@ export function AuthCenterPanel({
   const sectionRefs = useRef(new Map<AuthCenterTarget, HTMLDivElement>());
   const { orderedEligible, visibleSections: cards } =
     useOrderedAuthCards(authScrollTarget);
+  const [advanced, setAdvanced] = useState(false);
+  const [otherServicesOpen, setOtherServicesOpen] = useState(false);
+  const servicesId = useId();
+  const isSidebarHome = !showIntro && !authScrollTarget;
+  const simple = isSidebarHome && !advanced;
+  const primaryCard = cards.find((card) => card.target === "codex_oauth");
+  const otherCards = cards.filter((card) => card.target !== "codex_oauth");
+  const renderCard = (
+    card: (typeof cards)[number],
+    index: number,
+    count: number,
+  ) => (
+    <div
+      key={card.target}
+      id={`${servicesId}-${card.target}`}
+      hidden={simple && card.target !== "codex_oauth" && !otherServicesOpen}
+      ref={(element) => {
+        if (element) sectionRefs.current.set(card.target, element);
+        else sectionRefs.current.delete(card.target);
+      }}
+    >
+      {AUTH_CARD_RENDERERS[card.target](
+        count > 1 && index === count - 1 ? "top" : "bottom",
+      )}
+    </div>
+  );
 
   useEffect(() => {
     if (!authScrollTarget) return;
@@ -206,48 +240,103 @@ export function AuthCenterPanel({
     return stopPinning;
   }, [authScrollTarget]);
 
-  return (
-    <div ref={rootRef} className="flex flex-col gap-3">
-      <FrameStore />
-      <p className="m-0 text-caption text-fg-2">
+  // Keep login sections as keyed siblings so view changes never cancel OAuth.
+  const children: ReactNode[] = [];
+  if (isSidebarHome && advanced)
+    children.push(
+      <Button
+        key="back"
+        variant="quiet"
+        className="self-start"
+        onClick={() => setAdvanced(false)}
+      >
+        {t("frameai.authHome.back", { defaultValue: "Back to accounts" })}
+      </Button>,
+    );
+  if (simple && primaryCard) children.push(renderCard(primaryCard, 0, 1));
+  children.push(<FrameStore key="store" />);
+  if (!simple)
+    children.push(
+      <p key="notice" className="m-0 text-caption text-fg-2">
         {t("frameai.accountNotice", {
           defaultValue:
             "Use Add account in the ChatGPT card below to authorize your own OpenAI account. Selecting a provider can sync the target client settings; an active client may need restarting after a provider change.",
         })}
-      </p>
-      {showIntro && (
-        <p className="m-0 max-w-[700px] text-caption text-fg-2">
-          {t("settings.authCenter.description")}
-        </p>
-      )}
-      <div data-tour="auth-toggles" className="flex flex-col gap-3">
+      </p>,
+    );
+  if (showIntro)
+    children.push(
+      <p key="intro" className="m-0 max-w-[700px] text-caption text-fg-2">
+        {t("settings.authCenter.description")}
+      </p>,
+    );
+  children.push(
+    <details
+      key="settings"
+      open={simple ? undefined : true}
+      className="rounded-panel border border-border bg-surface"
+    >
+      <summary
+        hidden={!simple}
+        className="cursor-pointer px-4 py-3 text-body font-medium text-fg-1"
+      >
+        {t("frameai.authHome.settings", { defaultValue: "Account settings" })}
+      </summary>
+      <div data-tour="auth-toggles" className="flex flex-col gap-3 p-3">
         <OpenBrowserToggle />
         <AutoQuotaToggle />
       </div>
-      {cards.length === 0 && orderedEligible.length > 0 && (
-        <div className="rounded-panel border border-border bg-surface px-4 py-6 text-center text-body text-fg-2">
-          {t("authCenter.sections.allHidden", {
-            defaultValue:
-              "All services are hidden. Use Customize to show them again.",
-          })}
-        </div>
-      )}
-      {cards.map((card, index) => {
-        // 多张卡片时，最后一张贴近底部，说明卡向上弹；只有一张时贴近顶部，照常向下弹
-        const helpSide: HelpSide =
-          cards.length > 1 && index === cards.length - 1 ? "top" : "bottom";
-        return (
-          <div
-            key={card.target}
-            ref={(element) => {
-              if (element) sectionRefs.current.set(card.target, element);
-              else sectionRefs.current.delete(card.target);
-            }}
-          >
-            {AUTH_CARD_RENDERERS[card.target](helpSide)}
-          </div>
-        );
-      })}
+    </details>,
+  );
+  if (simple && otherCards.length > 0)
+    children.push(
+      <Button
+        key="other-services"
+        variant="neutral"
+        className="justify-start"
+        aria-expanded={otherServicesOpen}
+        aria-controls={otherCards
+          .map((card) => `${servicesId}-${card.target}`)
+          .join(" ")}
+        onClick={() => setOtherServicesOpen((open) => !open)}
+      >
+        {t("frameai.authHome.otherServices", {
+          defaultValue: "Other services",
+        })}
+      </Button>,
+    );
+  if (cards.length === 0 && orderedEligible.length > 0)
+    children.push(
+      <div
+        key="empty"
+        className="rounded-panel border border-border bg-surface px-4 py-6 text-center text-body text-fg-2"
+      >
+        {t("authCenter.sections.allHidden", {
+          defaultValue:
+            "All services are hidden. Use Customize to show them again.",
+        })}
+      </div>,
+    );
+  const remainingCards = simple ? otherCards : cards;
+  children.push(
+    ...remainingCards.map((card, index) =>
+      renderCard(card, index, remainingCards.length),
+    ),
+  );
+  if (simple)
+    children.push(
+      <Button
+        key="advanced"
+        variant="quiet"
+        className="self-start"
+        onClick={() => setAdvanced(true)}
+      >
+        {t("frameai.authHome.advanced", { defaultValue: "Advanced view" })}
+      </Button>,
+    );
+  return (
+    <div ref={rootRef} className="flex flex-col gap-3">
+      {children}
     </div>
   );
 }

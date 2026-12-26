@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily FrameAI booking retention
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+RandomizedDelaySec=15m
+Unit=frameai-booking-prune.service
+
+[Install]
+WantedBy=timers.target

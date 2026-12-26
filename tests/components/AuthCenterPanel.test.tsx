@@ -31,8 +31,18 @@ vi.mock("@/components/providers/forms/CopilotAuthSection", () => ({
   ),
 }));
 vi.mock("@/components/providers/forms/CodexOAuthSection", () => ({
-  CodexOAuthSection: ({ helpSide }: { helpSide?: string }) => (
-    <div data-testid="codex" data-help-side={helpSide} />
+  CodexOAuthSection: ({
+    helpSide,
+    showAccountQuota,
+  }: {
+    helpSide?: string;
+    showAccountQuota?: boolean;
+  }) => (
+    <div
+      data-testid="codex"
+      data-help-side={helpSide}
+      data-show-quota={showAccountQuota}
+    />
   ),
 }));
 vi.mock("@/components/providers/forms/XaiOAuthSection", () => ({
@@ -209,6 +219,60 @@ describe("AuthCenterPanel card order and visibility", () => {
   afterEach(() => {
     mocks.settings = undefined;
     mocks.canSwitchAgy = true;
+  });
+
+  it("keeps the original ChatGPT card first on the simple sidebar home", () => {
+    mocks.settings = { authSectionOrder: ["claude_official", "codex_oauth"] };
+    render(<AuthCenterPanel showIntro={false} />);
+    expect(cardOrder()[0]).toBe("codex");
+    expect(screen.getByTestId("codex")).toHaveAttribute(
+      "data-show-quota",
+      "true",
+    );
+    expect(
+      screen
+        .getByTestId("codex")
+        .compareDocumentPosition(screen.getByTestId("frame-store")) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    const others = screen.getByRole("button", { name: "Other services" });
+    expect(others).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByTestId("claude")).not.toBeVisible();
+    fireEvent.click(others);
+    expect(others).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByTestId("claude")).toBeVisible();
+    const codexNode = screen.getByTestId("codex");
+    const claudeNode = screen.getByTestId("claude");
+    expect(
+      screen.getByText("Account settings").closest("details"),
+    ).not.toHaveAttribute("open");
+    fireEvent.click(screen.getByRole("button", { name: "Advanced view" }));
+    expect(screen.queryByText("Other services")).not.toBeInTheDocument();
+    expect(cardOrder().slice(0, 2)).toEqual(["claude", "codex"]);
+    expect(screen.getByTestId("codex")).toBe(codexNode);
+    expect(screen.getByTestId("claude")).toBe(claudeNode);
+    fireEvent.click(screen.getByRole("button", { name: "Back to accounts" }));
+    expect(cardOrder()[0]).toBe("codex");
+    expect(screen.getByTestId("codex")).toBe(codexNode);
+    expect(screen.getByTestId("claude")).toBe(claudeNode);
+  });
+
+  it("does not restore hidden ChatGPT or disabled apps on the simple home", () => {
+    mocks.settings = {
+      visibleApps: onlyVisibleApps("claude"),
+      hiddenAuthSections: ["codex_oauth"],
+    };
+    const { rerender } = render(<AuthCenterPanel showIntro={false} />);
+    expect(screen.queryByTestId("codex")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("kimi")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Advanced view" }));
+    expect(screen.queryByTestId("codex")).not.toBeInTheDocument();
+    rerender(
+      <AuthCenterPanel showIntro={false} authScrollTarget="codex_oauth" />,
+    );
+    expect(screen.getByTestId("codex")).toBeInTheDocument();
+    expect(screen.queryByText("Back to accounts")).not.toBeInTheDocument();
+    expect(mocks.settings.hiddenAuthSections).toEqual(["codex_oauth"]);
   });
 
   it("puts ChatGPT first before the sidebar is customized", () => {

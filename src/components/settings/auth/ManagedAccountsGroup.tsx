@@ -45,6 +45,9 @@ export interface GroupAccountRow {
   users: ManagedAccountUser[];
   /** 右侧的额度（AccountQuotaColumn）；需要重新登录的账号不传 */
   quota?: React.ReactNode;
+  /** 明确应用到目标客户端的操作，与默认账号选择分开。 */
+  applyAction?: React.ReactNode;
+  applyFeedback?: React.ReactNode;
   /** ⋯ 里删除项的文案（Kimi Code 自己的登录是「移出列表」） */
   removeLabel?: string;
   /** 删除项不能点的原因（Kimi 正在用的号要先切走），照常列出、原因写在下面 */
@@ -777,6 +780,7 @@ function AccountRow({
             />
           </div>
         )}
+        {account.applyFeedback}
       </div>
 
       {!account.needsReauth && account.quota && (
@@ -784,6 +788,8 @@ function AccountRow({
           {account.quota}
         </div>
       )}
+
+      {account.applyAction}
 
       {account.needsReauth && canReauth && (
         <Button

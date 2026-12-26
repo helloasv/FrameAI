@@ -2,9 +2,9 @@
 
 ## 项目映射
 
-- 仓库 [helloasv/FrameAI](https://github.com/helloasv/FrameAI)，工作分支 `frameai/windows`，公开主分支 `main`。基线 [CC Switch 4.0.62](https://github.com/farion1231/cc-switch/commit/bca0bb63986be5d99b1de4229e5a1ae3f73fe8ba)，独立版本标签 `frameai-4.0.62-beta.1`。包含上游的 Unix 测试条件修正。
-- 客户端采用 Tauri、React、Rust。原授权中心提供本人账号登录、用量和默认账号选择。Windows 使用 `pro.frameai.cc`，数据目录为 `~/.frameai-cc`。外部客户端的工作配置仍由多个工具共同使用。启动时不迁移既有 Codex 历史，遇到无法证明归属的路由标记时保留现场。
-- [ai.thelinkfx.com](https://ai.thelinkfx.com/) 为独立静态站，仓库内 `website/` 存放源码。网站没有登录、结算或客户数据后台。下载文件单独部署。服务器地址、身份及部署凭据不入库。
+- 仓库 [helloasv/FrameAI](https://github.com/helloasv/FrameAI)，工作分支 `frameai/windows`，公开主分支 `main`。基线 [CC Switch 4.0.62](https://github.com/farion1231/cc-switch/commit/bca0bb63986be5d99b1de4229e5a1ae3f73fe8ba)，独立版本标签 `frameai-4.0.62-beta.2`。包含上游的 Unix 测试条件修正。
+- 客户端采用 Tauri、React、Rust。沿用原授权中心。简洁首页优先显示 ChatGPT 的剩余额度。账号行复用上游直连切换，匹配账号绑定并在多卡时显式选择。配置更新和已打开的桌面窗口身份分别判断。Windows 使用 `pro.frameai.cc`，数据目录为 `~/.frameai-cc`。外部客户端的工作配置仍由多个工具共同使用。启动时不迁移既有 Codex 历史，遇到无法证明归属的路由标记时保留现场。
+- [ai.thelinkfx.com](https://ai.thelinkfx.com/) 的静态前端存放在 `website/`。同源 [预约服务](booking/README.md) 使用 Python、SQLite 和 Linux systemd。管理员仅通过受限命令行查单，无网页管理、在线支付或第三方账号交付。业务数据库置于站点与仓库之外，保留 30 天后按日清理。下载文件单独部署。服务器地址、身份及部署凭据不入库。
 - 保留上游 MIT 版权。官网和 GitHub 仅发布公开版。桌面程序不使用上游自动更新服务。
 
 ## Windows x64 命令行构建
@@ -14,13 +14,15 @@
 ```powershell
 pnpm install --frozen-lockfile --ignore-scripts
 pnpm run typecheck
-pnpm exec vitest run tests/components/AuthCenterGroups.test.tsx tests/components/AuthCenterPanel.test.tsx tests/components/CodexOAuthSection.test.tsx tests/hooks/useManagedAuth.test.tsx tests/components/FirstRunNoticeDialog.test.tsx tests/contexts/FrameAIUpdateContext.test.tsx tests/integration/App.test.tsx tests/components/AboutSection.test.tsx tests/contexts/UpdateContext.autoUpdate.test.tsx src/components/frameai/frame-store.test.tsx --maxWorkers=3 --minWorkers=1 --testTimeout=30000
+pnpm exec vitest run tests/components/CodexAccountApply.test.tsx tests/components/CodexOauthAccountQuota.test.tsx tests/hooks/CodexAccountQuotaCache.test.tsx tests/components/CodexStaleClientsNotice.test.tsx tests/components/AuthCenterGroups.test.tsx tests/components/AuthCenterPanel.test.tsx tests/components/CodexOAuthSection.test.tsx tests/hooks/useManagedAuth.test.tsx tests/components/FirstRunNoticeDialog.test.tsx tests/contexts/FrameAIUpdateContext.test.tsx tests/integration/App.test.tsx tests/components/AboutSection.test.tsx tests/contexts/UpdateContext.autoUpdate.test.tsx src/components/frameai/frame-store.test.tsx --maxWorkers=3 --minWorkers=1 --testTimeout=30000
 node website/website.test.cjs
+node --test website/booking.test.cjs
+python -m unittest discover -s booking -p "test_*.py" -v
 pnpm run build:renderer
 Set-Location src-tauri
 $env:CARGO_PROFILE_RELEASE_LTO='false'
 $env:CARGO_PROFILE_RELEASE_OPT_LEVEL='1'
-cargo test --locked --release --lib --features custom-protocol --config 'profile.release.package.cc-switch.opt-level=0' -- frameai_data_is_isolated_from_original_cc_switch frame_store::tests:: startup_preserves_foreign_proxy_without_own_write_evidence startup_moves_legacy_takeover_state_over_to_the_modes --test-threads=1
+cargo test --locked --release --lib --features custom-protocol --config 'profile.release.package.cc-switch.opt-level=0' -- frameai_data_is_isolated_from_original_cc_switch frame_store::tests:: startup_preserves_foreign_proxy_without_own_write_evidence startup_moves_legacy_takeover_state_over_to_the_modes codex_direct_account_switch_reports_the_cached_login sync_creates_one_card_per_saved_account_across_all_supported_apps sync_is_idempotent_preserves_edits_and_skips_already_bound_accounts switch_to_managed_codex_official_with_unresolvable_account_keeps_current_unchanged codex_route_view_reports_clients_stale_after_a_mode_switch --test-threads=1
 cargo build --locked --release --bin cc-switch --features custom-protocol --config 'profile.release.package.cc-switch.codegen-units=64'
 ```
 
@@ -31,5 +33,5 @@ cargo build --locked --release --bin cc-switch --features custom-protocol --conf
 1. 检查分支、文件范围、`git diff --check`、许可证、构建结果、产品名、版本和程序架构。不可将本机临时路径、私有报价、真实配置或会话加入源码及下载包。
 2. 从干净的已提交源码根目录运行 `python scripts/pack-frameai.py <公开版EXE> <新的空输出目录>`，分别生成 Windows ZIP 和带有 MIT 许可证的源码 ZIP。Windows 包含主程序、许可和使用说明。用 SHA256 验证压缩包与内部文件。
 3. 在 `helloasv/FrameAI` 的已验收提交上创建 GitHub 预发布。使用 `frameai-*` 标签。上游 `v*` 工作流和更新签名配置不适用于此分支。
-4. 官网按 [网站说明](website/README.md) 仅部署静态资源和同批公开下载包。先校验再切换，验证 HTTPS、下载文件的 SHA256 和相邻站点健康。如有异常，保留旧目录并切回已核对的版本。
+4. 官网按 [网站说明](website/README.md) 部署静态资源和同批公开下载包。[预约后端](booking/README.md) 单独部署，不得将数据库、管理命令或测试工具放到网站目录。核对价格、幂等回执、查单权限及清理计时器。先校验再切换，验证 HTTPS、下载文件的 SHA256 和相邻站点健康。如有异常，保留旧目录并切回已核对的版本。
 5. 这里的测试只覆盖模拟行为和构建。真实浏览器授权、账号切换、目标客户端重载和实时额度需要另行实机验收，发布说明须保留此限制。

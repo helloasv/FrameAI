@@ -1,17 +1,13 @@
-# FrameAI 静态网站
+# FrameAI 官网
 
-独立中文静态网站；直接打开 `index.html` 或使用任意静态服务器。全部样式、图标、脚本为本地文件，无构建依赖、网络请求、统计或登录功能。支持部署到任意子路径。
+[ai.thelinkfx.com](https://ai.thelinkfx.com/) 使用独立的 HTTPS 站点。公开目录仅部署 `index.html`、`styles.css`、`logo.svg`、`app.js`、`booking.css`、`booking.js` 和经过校验的下载文件。主项目的 `website/` 与独立的 `website` 分支同步。
 
-`app.js` 内的 `config.repositoryUrl` 为已确认的公开仓库 `https://github.com/helloasv/FrameAI`。已确认的官网域名 `https://ai.thelinkfx.com/` 用于 canonical 元数据；下载及本地资源均使用相对链接。生产环境需要单独配置 DNS 和 HTTPS。第三方链接仅在主动点击时打开。
+## 预约
 
-发布组装时，将已验证的公开制品放入 `downloads/`：
+`#catalog` 显示安装指导 ¥29、配置指导 ¥59。可以用 `?service=install#catalog` 或 `?service=setup#catalog` 预选。用户提交预约后获得编号，人工邮件确认，页面不扣款。第三方工具目录放在 `#tools`。
 
-- `FrameAI-CC-4.0.62-win-x64.zip`
-- `SHA256SUMS.txt`
-- `FrameAI-CC-4.0.62-source.zip`
+静态页面仅在主动提交时调用同源 `POST /api/bookings`。用 [主分支预约服务说明](https://github.com/helloasv/FrameAI/tree/main/booking) 配置 Linux 后端、限流、日志和清理任务。内容安全策略须允许 `connect-src 'self'`。订单、联系邮箱、管理工具及数据库均置于公开网站之外。页面不上传登录信息。后端按服务 ID 决定价格，重试使用相同请求编号。前端、服务端和客户端目录中的价格需要一并核对。
 
-源码包必须保留 CC Switch 的 MIT 许可证和署名。此目录不生成或自带二进制；发布前需核对实际文件、版本与 SHA256。源码包应为公开版本，排除私人配置、账号和内部产品目录。
+## 发布检查
 
-账号和额度预览仅使用明确标注的合成示例；目录不展示价格、不代购、不收款。实际账号授权与额度能力由桌面端及平台官方提供。
-
-无界面检查：`node website.test.cjs`。检查本地资源与下载契约、目录组合筛选、输出转义、筛选事件、预览点击与键盘切换。该检查不启动浏览器或应用，不验证真实账号、实际下载制品或视觉效果。
+运行 `node website.test.cjs` 与 `node --test booking.test.cjs` 检查目录、资源和模拟预约。下载目录 `downloads/` 包含 `FrameAI-CC-4.0.62-win-x64.zip`、`FrameAI-CC-4.0.62-source.zip`、`SHA256SUMS.txt`。分别核对官网和 GitHub 上的相同制品。保留 MIT 许可证及上游署名。切换站点前检查两档服务的预约、重复提交和管理员回读，仅清理本次创建的合成记录。

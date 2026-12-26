@@ -81,6 +81,8 @@ export type AccountQuotaState =
   | null;
 
 interface AccountQuotaColumnProps {
+  /** Optional visible description of the values, e.g. ChatGPT remaining quota. */
+  heading?: string;
   /** 账号名，拼进刷新按钮的无障碍名字 */
   login: string;
   state: AccountQuotaState;
@@ -104,6 +106,7 @@ interface AccountQuotaColumnProps {
  * 打开页面时查一次，不轮询；↻ 手动重查。
  */
 export function AccountQuotaColumn({
+  heading,
   login,
   state,
   queriedAt,
@@ -151,6 +154,7 @@ export function AccountQuotaColumn({
           state.kind !== "rows" && "auth-quota-col-static",
         )}
       >
+        {heading && <span className="text-caption text-fg-3">{heading}</span>}
         {resolvedRows &&
           resolvedRows.map(({ label, line }) => {
             const pace = showQuotaPace

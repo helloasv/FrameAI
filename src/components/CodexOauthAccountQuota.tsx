@@ -5,7 +5,6 @@ import {
   AccountQuotaColumn,
   subscriptionQuotaState,
 } from "@/components/settings/auth/AccountQuota";
-import { useQuotaDisplay } from "@/components/quota/useQuotaDisplay";
 
 interface CodexOauthAccountQuotaProps {
   /** cc-switch 自管的 ChatGPT 账号 ID */
@@ -25,22 +24,74 @@ const CodexOauthAccountQuota: React.FC<CodexOauthAccountQuotaProps> = ({
   login = "",
 }) => {
   const { t, i18n } = useTranslation();
-  const display = useQuotaDisplay();
   const {
     data: quota,
     isFetching: loading,
     refetch,
     manualIdle,
+    isError,
+    usingPreviousQuota,
   } = useCodexOauthQuotaByAccountId(accountId, {
     enabled: true,
     autoQuery: false,
   });
 
+  // Account management always answers how much quota is left, independently
+  // of the usage display preference used by provider cards.
+  const availableQuota = quota
+    ? {
+        ...quota,
+        tiers: quota.tiers.filter(
+          (tier) =>
+            Number.isFinite(tier.utilization) &&
+            tier.utilization >= 0 &&
+            tier.utilization <= 100,
+        ),
+      }
+    : undefined;
+  const state =
+    isError || usingPreviousQuota
+      ? {
+          kind: "failed" as const,
+          reason: t("frameai.authHome.refreshFailed", {
+            defaultValue: "No fresh quota. Try again later.",
+          }),
+        }
+      : (subscriptionQuotaState(
+          t,
+          availableQuota,
+          loading,
+          i18n.language,
+          "left",
+        ) ??
+        (manualIdle
+          ? null
+          : {
+              kind: "note" as const,
+              text: t("frameai.authHome.quotaUnavailable", {
+                defaultValue: "Quota unavailable",
+              }),
+            }));
+  if (state?.kind === "rows") {
+    state.rows = state.rows.map((row) =>
+      row.line.tierName && row.line.left === 0
+        ? { ...row, line: { ...row.line, value: "0%" } }
+        : row,
+    );
+  }
+
   return (
     <AccountQuotaColumn
       login={login}
-      state={subscriptionQuotaState(t, quota, loading, i18n.language, display)}
-      queriedAt={quota?.queriedAt ?? null}
+      heading={
+        state?.kind === "rows"
+          ? t("frameai.authHome.remaining", { defaultValue: "Remaining" })
+          : undefined
+      }
+      state={state}
+      queriedAt={
+        isError || usingPreviousQuota ? null : (quota?.queriedAt ?? null)
+      }
       loading={loading}
       onRefresh={() => void refetch()}
       idle={manualIdle}
