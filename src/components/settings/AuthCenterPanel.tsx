@@ -15,6 +15,7 @@ import type { AuthCenterTarget } from "@/lib/api";
 import { ToggleCard } from "@/components/settings/auth/ToggleCard";
 import { AutoQuotaToggle } from "@/components/settings/auth/AutoQuotaToggle";
 import { resolveAuthSections } from "@/components/settings/auth/authSectionOrder";
+import { FrameStore } from "@/components/frameai/frame-store";
 import { useSettingsQuery } from "@/lib/query";
 
 interface AuthCenterPanelProps {
@@ -101,7 +102,10 @@ function useOrderedAuthCards(pinned: AuthCenterTarget | null | undefined) {
       resolveAuthSections({
         visibleApps,
         appOrder,
-        authSectionOrder,
+        authSectionOrder:
+          authSectionOrder?.length || appOrder?.length
+            ? authSectionOrder
+            : ["codex_oauth"],
         hiddenAuthSections,
         pinned,
       }),
@@ -204,6 +208,13 @@ export function AuthCenterPanel({
 
   return (
     <div ref={rootRef} className="flex flex-col gap-3">
+      <FrameStore />
+      <p className="m-0 text-caption text-fg-2">
+        {t("frameai.accountNotice", {
+          defaultValue:
+            "Use Add account in the ChatGPT card below to authorize your own OpenAI account. Selecting a provider can sync the target client settings; an active client may need restarting after a provider change.",
+        })}
+      </p>
       {showIntro && (
         <p className="m-0 max-w-[700px] text-caption text-fg-2">
           {t("settings.authCenter.description")}

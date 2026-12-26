@@ -101,9 +101,9 @@ export function appPageBelongsTo(page: AppPage, app: AppId): boolean {
 
 export function readStoredView(): View {
   try {
-    return parseView(localStorage.getItem(VIEW_STORAGE_KEY)) ?? "providers";
+    return parseView(localStorage.getItem(VIEW_STORAGE_KEY)) ?? "auth";
   } catch {
-    return "providers";
+    return "auth";
   }
 }
 

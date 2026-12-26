@@ -13,6 +13,10 @@ const mocks = vi.hoisted(() => ({
   accountUsers: vi.fn(),
 }));
 
+vi.mock("@/components/frameai/frame-store", () => ({
+  FrameStore: () => null,
+}));
+
 vi.mock("@/lib/query/accountPlans", () => ({
   useAccountQuotaPlans: () => ({}),
 }));

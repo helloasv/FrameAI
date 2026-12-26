@@ -18,9 +18,8 @@ interface FirstRunNoticeDialogProps {
 }
 
 /**
- * 使用教程的宿主：settings.json 里 onboardingTourSeen 不是 true 时自动打开，
- * 跳过或看完都写成 true，以后不再自动打开；关于页可以用 startOnboardingTour() 手动重看。
- * 不沿用 firstRunNoticeConfirmed：关过旧欢迎弹窗的老用户也要看一次教程。
+ * Manual host for the original onboarding tour, requested from About.
+ * A first manual completion retains the original acknowledgement behavior.
  */
 export function FirstRunNoticeDialog({
   onBeforeOpen,
@@ -34,10 +33,11 @@ export function FirstRunNoticeDialog({
 
   const firstRunPending =
     !closed && settings != null && settings.onboardingTourSeen !== true;
-  const isOpen = firstRunPending || replaying;
+  // FrameAI opens directly on the native Auth Center; the original tour remains
+  // available through About, without covering the first-login controls.
+  const isOpen = replaying;
 
-  // 手动重看（从设置 → 关于）时先回到供应商页；首次启动本来就停在供应商页，
-  // 而且设置是异步读到的，那时再切页面会把用户刚点开的页面拽回去
+  // The requested tutorial begins on the provider page used by its anchors.
   useOnboardingTourRequest(() => {
     onBeforeOpen?.();
     setReplaying(true);

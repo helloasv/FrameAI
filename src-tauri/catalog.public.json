@@ -1,0 +1,98 @@
+{
+  "fx": 7,
+  "feePercent": 0,
+  "items": [
+    {
+      "id": "frameai",
+      "category": "FrameAI",
+      "name": "FrameAI Windows",
+      "note": "免费开源，MIT 许可。第三方订阅另计。",
+      "referenceOnly": true,
+      "price": 0
+    },
+    {
+      "id": "plus",
+      "category": "ChatGPT",
+      "name": "ChatGPT Plus",
+      "note": "个人订阅参考，实际价格和可用模型以本人官方页面为准。",
+      "referenceOnly": true
+    },
+    {
+      "id": "pro",
+      "category": "ChatGPT",
+      "name": "ChatGPT Pro",
+      "note": "高用量个人方案，档位与额度以本人账户为准。",
+      "referenceOnly": true
+    },
+    {
+      "id": "go",
+      "category": "ChatGPT",
+      "name": "ChatGPT Go",
+      "note": "可用地区与订阅条件以官方页面为准。",
+      "referenceOnly": true
+    },
+    {
+      "id": "codex",
+      "category": "Codex",
+      "name": "Codex 编程额度",
+      "note": "按账号和工作区展示。订阅额度与 API 账单分开。",
+      "referenceOnly": true
+    },
+    {
+      "id": "claude-pro",
+      "category": "Claude",
+      "name": "Claude Pro",
+      "note": "官方个人订阅参考。",
+      "referenceOnly": true
+    },
+    {
+      "id": "claude-max",
+      "category": "Claude",
+      "name": "Claude Max",
+      "note": "高用量订阅，具体档位以官方页面为准。",
+      "referenceOnly": true
+    },
+    {
+      "id": "claude-code",
+      "category": "Claude",
+      "name": "Claude Code",
+      "note": "编程工具，实际额度由登录与计费方式决定。",
+      "referenceOnly": true
+    },
+    {
+      "id": "google-pro",
+      "category": "Google AI",
+      "name": "Google AI Pro",
+      "note": "官方订阅参考，以地区和本人账户权益为准。",
+      "referenceOnly": true
+    },
+    {
+      "id": "google-ultra",
+      "category": "Google AI",
+      "name": "Google AI Ultra",
+      "note": "官方订阅参考，以地区和本人账户权益为准。",
+      "referenceOnly": true
+    },
+    {
+      "id": "agy",
+      "category": "Google AI",
+      "name": "Antigravity",
+      "note": "桌面应用与 CLI。额度支持取决于官方客户端及版本。",
+      "referenceOnly": true
+    },
+    {
+      "id": "api",
+      "category": "API",
+      "name": "开发者 API",
+      "note": "按提供商的独立账单记录本人 API 用量。",
+      "referenceOnly": true
+    },
+    {
+      "id": "service",
+      "category": "FrameAI",
+      "name": "自定义服务报价",
+      "note": "可在本机设置自有服务成本、报价与提成。",
+      "referenceOnly": false
+    }
+  ]
+}

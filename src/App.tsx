@@ -90,7 +90,6 @@ import {
 import { Sidebar } from "@/components/shell/Sidebar";
 import { useUpdate } from "@/contexts/UpdateContext";
 import { AutoUpdatePrompt } from "@/components/AutoUpdatePrompt";
-import { NewLayoutDialog } from "@/components/shell/NewLayoutDialog";
 import {
   AppPageHeader,
   WindowControlsContext,
@@ -118,7 +117,6 @@ import { proxyApi } from "@/lib/api/proxy";
 import type { AppMode, StartupAttachFailure } from "@/types/proxy";
 import { DeepLinkImportDialog } from "@/components/DeepLinkImportDialog";
 import { FirstRunNoticeDialog } from "@/components/FirstRunNoticeDialog";
-import { WhatsNewNotice } from "@/components/WhatsNewDialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { HoverTip } from "@/components/ui/hover-tip";
@@ -236,7 +234,7 @@ const getInitialApp = (): AppId => {
   if (saved && APP_IDS.includes(saved)) {
     return saved;
   }
-  return "claude";
+  return "codex";
 };
 
 function App() {
@@ -2141,8 +2139,6 @@ function App() {
           setCurrentView(page);
         }}
       />
-      <NewLayoutDialog />
-      <WhatsNewNotice />
       <DesktopAppRestartHost />
     </WindowControlsContext.Provider>
   );

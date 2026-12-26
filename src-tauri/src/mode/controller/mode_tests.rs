@@ -849,6 +849,44 @@ async fn a_crash_while_leaving_proxy_mode_is_finished_on_startup() {
 
 #[tokio::test]
 #[serial]
+async fn startup_preserves_foreign_proxy_without_own_write_evidence() {
+    for initialized_direct in [false, true] {
+        for enabled in [false, true] {
+            let _home = Home::new();
+            let original = br#"{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:15721","ANTHROPIC_AUTH_TOKEN":"PROXY_MANAGED"},"hooks":{"keep":"artist-session"}}"#;
+            seed_settings(std::str::from_utf8(original).unwrap());
+            let state = AppState::new(Arc::new(Database::memory().expect("empty db")));
+            state
+                .db
+                .set_proxy_flags_sync(&AppType::Claude, enabled, false)
+                .unwrap();
+            let device = DeviceStore::for_device();
+            if initialized_direct {
+                commit_state(
+                    &state,
+                    &AppType::Claude,
+                    &PendingTarget::mode(ModeState {
+                        mode: Some(Mode::Direct),
+                        ..ModeState::default()
+                    }),
+                )
+                .unwrap();
+            }
+            let device_before = fs::read(device.state_path()).ok();
+
+            startup_app(&state, &AppType::Claude).await.unwrap();
+
+            assert_eq!(fs::read(settings_path()).unwrap(), original);
+            assert_eq!(fs::read(device.state_path()).ok(), device_before);
+            assert!(!mode(&AppType::Claude).attached);
+            assert!(!state.proxy_service.is_running().await);
+            assert!(!device.first_write_backup_dir().exists());
+        }
+    }
+}
+
+#[tokio::test]
+#[serial]
 async fn startup_moves_legacy_takeover_state_over_to_the_modes() {
     for enabled in [true, false] {
         let home = Home::new();
@@ -885,7 +923,10 @@ async fn startup_moves_legacy_takeover_state_over_to_the_modes() {
                 .is_none(),
             "the old version would replay a leftover backup row after a downgrade"
         );
-        let drained = home.dir.path().join(".cc-switch/backups/proxy-live-backup");
+        let drained = home
+            .dir
+            .path()
+            .join(".frameai-cc/backups/proxy-live-backup");
         assert_eq!(
             fs::read_dir(&drained).unwrap().count(),
             1,

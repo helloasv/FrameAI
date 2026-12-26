@@ -54,6 +54,10 @@ vi.mock("sonner", () => ({
   },
 }));
 
+vi.mock("@/components/settings/AuthCenterPanel", () => ({
+  AuthCenterPanel: () => <div data-testid="native-auth-center" />,
+}));
+
 vi.mock("@/components/providers/ProviderList", () => ({
   ProviderList: ({
     providers,
@@ -251,9 +255,22 @@ describe("App integration with MSW", () => {
     };
     windowMocks.onResized.mockImplementation(listen);
     windowMocks.onScaleChanged.mockImplementation(listen);
+    // Provider-flow regressions explicitly restore their saved provider page.
+    localStorage.setItem("cc-switch-last-view", "providers");
+    localStorage.setItem("cc-switch-last-app", "claude");
+  });
+
+  it("lands a fresh Windows install on native Auth Center", async () => {
     localStorage.removeItem("cc-switch-last-view");
     localStorage.removeItem("cc-switch-last-app");
-  });
+    const { default: App } = await import("@/App");
+    renderApp(App);
+    expect(await screen.findByTestId("native-auth-center")).toBeInTheDocument();
+    expect(screen.queryByTestId("provider-list")).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(localStorage.getItem("cc-switch-last-view")).toBe("auth");
+    });
+  }, 15000);
 
   it("covers basic provider flows via real hooks", async () => {
     const { default: App } = await import("@/App");

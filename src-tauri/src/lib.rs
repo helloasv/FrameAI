@@ -24,6 +24,7 @@ mod dsh_config;
 mod error;
 #[cfg(test)]
 mod frontend_parity_tests;
+mod frame_store;
 mod gemini_config;
 mod gemini_mcp;
 mod grok_auth;
@@ -328,7 +329,7 @@ fn handle_deeplink_url(
     focus_main_window: bool,
     source: &str,
 ) -> bool {
-    if !url_str.starts_with("ccswitch://") {
+    if !url_str.starts_with("frameaicc://") {
         return false;
     }
 
@@ -337,7 +338,9 @@ fn handle_deeplink_url(
         url_for_log(url_str)
     );
 
-    let pending = match crate::deeplink::parse_deeplink_url(url_str) {
+    // The parser is shared with upstream. Only our own registered scheme reaches it.
+    let native_url = url_str.replacen("frameaicc://", "ccswitch://", 1);
+    let pending = match crate::deeplink::parse_deeplink_url(&native_url) {
         Ok(request) => {
             log::info!(
                 "✓ Successfully parsed deep link: resource={}, app={:?}, name={:?}",
@@ -653,7 +656,7 @@ pub fn run() {
 
                 // 用户配置存在数据库中，数据库尚未打开时使用保守的 Info 级别。
                 log::set_max_level(log::LevelFilter::Info);
-                log::info!("=== CC Switch v{} started ===", env!("CARGO_PKG_VERSION"));
+                log::info!("=== FrameAI (CC Switch v{}) started ===", env!("CARGO_PKG_VERSION"));
             }
 
             #[cfg(unix)]
@@ -666,17 +669,7 @@ pub fn run() {
             #[cfg(target_os = "windows")]
             set_windows_app_user_model_id(app.handle());
 
-            // 注册 Updater 插件（桌面端）；放在 logger 之后，确保失败可诊断。
-            #[cfg(desktop)]
-            {
-                if let Err(e) = app
-                    .handle()
-                    .plugin(tauri_plugin_updater::Builder::new().build())
-                {
-                    // 若配置不完整（如缺少 pubkey），跳过 Updater 而不中断应用
-                    log::warn!("初始化 Updater 插件失败，已跳过：{e}");
-                }
-            }
+            // The Windows preview has no FrameAI update feed.
 
             // 注入 AppHandle 给 usage_events，让无 AppHandle 持有的写日志路径
             // 也能向前端推送 `usage-log-recorded`。
@@ -946,6 +939,8 @@ pub fn run() {
                 Err(e) => log::warn!("✗ Failed to seed official providers: {e}"),
             }
 
+            // A new FrameAI installation has no legacy history to migrate. Leave the user's existing Codex projects alone.
+            #[cfg(not(target_os = "windows"))]
             {
                 let db_for_codex_history_migration = app_state.db.clone();
                 tauri::async_runtime::spawn_blocking(move || {
@@ -1450,9 +1445,6 @@ pub fn run() {
                 }
             }
 
-            // 自动更新：开关打开时后台定时检查并下载新版本（装不装由用户确认）
-            crate::app_update::spawn_background_loop(app.handle().clone());
-
             // 异常退出恢复 + 代理状态自动恢复
             let app_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
@@ -1474,7 +1466,8 @@ pub fn run() {
                 // 定下各应用的直连 / 代理模式（处理旧版遗留的接管状态），再把代理模式的
                 // 应用接上。要排在通用配置片段的自动提取之后：它读的是直连的 live。
                 crate::mode::controller::startup(&state).await;
-                // #8268 测试版给 agy 装过包装脚本、改过 shell 启动文件，撤掉带标记的部分。
+                // FrameAI never installed legacy CC Switch shell wrappers on Windows.
+                #[cfg(not(target_os = "windows"))]
                 if let Err(e) =
                     crate::services::provider::agy_direct::migrate_legacy_launcher(&state.db)
                 {
@@ -1651,6 +1644,9 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            frame_store::frame_store_load,
+            frame_store::frame_store_save,
+            frame_store::frame_store_open_promotion,
             commands::get_providers,
             commands::get_unreadable_providers,
             commands::get_current_provider,
@@ -1701,12 +1697,6 @@ pub fn run() {
             commands::get_log_config,
             commands::set_log_config,
             commands::restart_app,
-            commands::install_update_and_restart,
-            commands::get_auto_update_status,
-            commands::download_app_update,
-            commands::check_app_update_available,
-            commands::check_for_updates,
-            commands::open_portable_update_download,
             commands::is_portable_mode,
             commands::copy_text_to_clipboard,
             commands::list_installed_plugins,

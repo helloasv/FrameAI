@@ -50,7 +50,7 @@ describe("FirstRunNoticeDialog", () => {
     mocks.save.mockReset().mockResolvedValue(true);
   });
 
-  it("walks a fresh install through the tour and records it once finished", async () => {
+  it("walks a fresh install through the manually requested tour and records it once finished", async () => {
     const onBeforeOpen = vi.fn();
     const onNavigatePage = vi.fn();
     render(
@@ -61,9 +61,10 @@ describe("FirstRunNoticeDialog", () => {
         />,
       ),
     );
+    act(() => startOnboardingTour());
     expect(screen.getByText("firstRunNotice.title")).toBeInTheDocument();
     // 首次启动不切页面：设置是异步读到的，那时切会把用户刚点开的页面拽回去
-    expect(onBeforeOpen).not.toHaveBeenCalled();
+    expect(onBeforeOpen).toHaveBeenCalledTimes(1);
     expect(onNavigatePage).not.toHaveBeenCalled();
 
     // 第一步没有「上一步」，「跳过」统一放在小窗右上角
@@ -113,6 +114,7 @@ describe("FirstRunNoticeDialog", () => {
 
   it("records the tour as seen when skipped", async () => {
     render(withClient(<FirstRunNoticeDialog />));
+    act(() => startOnboardingTour());
     fireEvent.click(screen.getByRole("button", { name: "tutorial.skip" }));
     await waitFor(() =>
       expect(mocks.save).toHaveBeenCalledWith(
@@ -129,6 +131,7 @@ describe("FirstRunNoticeDialog", () => {
       whatsNewSeenVersion: "4.0.20",
     };
     render(withClient(<FirstRunNoticeDialog />));
+    act(() => startOnboardingTour());
     fireEvent.click(screen.getByRole("button", { name: "tutorial.skip" }));
     await waitFor(() => expect(mocks.save).toHaveBeenCalledTimes(1));
     expect(mocks.save).toHaveBeenCalledWith(
@@ -142,6 +145,7 @@ describe("FirstRunNoticeDialog", () => {
   it("records the update summary as seen for 3.x upgraders", async () => {
     mocks.settings = { firstRunNoticeConfirmed: true };
     render(withClient(<FirstRunNoticeDialog />));
+    act(() => startOnboardingTour());
     fireEvent.click(screen.getByRole("button", { name: "tutorial.skip" }));
     await waitFor(() =>
       expect(mocks.save).toHaveBeenCalledWith(
@@ -155,6 +159,7 @@ describe("FirstRunNoticeDialog", () => {
 
   it("records the tour as seen when dismissed with Escape", async () => {
     render(withClient(<FirstRunNoticeDialog />));
+    act(() => startOnboardingTour());
     fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
     await waitFor(() => expect(mocks.save).toHaveBeenCalledTimes(1));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
@@ -162,24 +167,37 @@ describe("FirstRunNoticeDialog", () => {
 
   it("goes back a step", () => {
     render(withClient(<FirstRunNoticeDialog />));
+    act(() => startOnboardingTour());
     next();
     fireEvent.click(screen.getByRole("button", { name: "tutorial.back" }));
+    act(() => startOnboardingTour());
     expect(screen.getByText("firstRunNotice.title")).toBeInTheDocument();
   });
 
   it("moves between steps with the arrow keys", () => {
     render(withClient(<FirstRunNoticeDialog />));
+    act(() => startOnboardingTour());
     const dialog = screen.getByRole("dialog");
     fireEvent.keyDown(dialog, { key: "ArrowRight" });
     expect(screen.getByText(TOUR_STEPS[1].titleKey)).toBeInTheDocument();
     fireEvent.keyDown(dialog, { key: "ArrowLeft" });
+    act(() => startOnboardingTour());
     expect(screen.getByText("firstRunNotice.title")).toBeInTheDocument();
   });
 
-  it("shows once to users who dismissed the old welcome dialog", () => {
+  it("can be requested by users who dismissed the old welcome dialog", () => {
     mocks.settings = { firstRunNoticeConfirmed: true };
     render(withClient(<FirstRunNoticeDialog />));
+    act(() => startOnboardingTour());
     expect(screen.getByText("firstRunNotice.title")).toBeInTheDocument();
+  });
+
+  it("keeps a fresh install clear for immediate official authorization", () => {
+    const onBeforeOpen = vi.fn();
+    render(withClient(<FirstRunNoticeDialog onBeforeOpen={onBeforeOpen} />));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(onBeforeOpen).not.toHaveBeenCalled();
+    expect(mocks.save).not.toHaveBeenCalled();
   });
 
   it("stays hidden once the tour was seen", () => {

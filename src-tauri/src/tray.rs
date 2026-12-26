@@ -33,7 +33,7 @@ const TEMPLATE_TYPE_GITHUB_COPILOT: &str = "github_copilot";
 /// Copilot 用量结果的单位（`commands::provider` 的 `COPILOT_UNIT_PREMIUM`）：Credits（接口里仍叫 premium_interactions）。
 const COPILOT_UNIT_PREMIUM: &str = "requests";
 
-pub const TRAY_ID: &str = "cc-switch";
+pub const TRAY_ID: &str = "frameai-cc";
 
 /// 进托盘的应用，顺序默认和侧栏一致（`APP_IDS`）；实际显示哪些、什么顺序看
 /// [`shown_tray_apps`]。累加式应用没有「当前供应商」，子菜单见 [`TrayMode::Additive`]；
@@ -3549,7 +3549,7 @@ fn icon_with_problem_dot(icon: &Image<'_>, template: bool) -> Image<'static> {
 pub const TRAY_TOOLTIP_ENABLED: bool = cfg!(not(target_os = "macos"));
 
 /// 托盘默认悬停提示（构建托盘时已设置；无问题时与之相同，启动首轮无需再调 `set_tooltip`）。
-pub const DEFAULT_TRAY_TOOLTIP: &str = "CC Switch";
+pub const DEFAULT_TRAY_TOOLTIP: &str = "FrameAI CC";
 
 /// 悬停提示：平时 `CC Switch`，出问题时 `CC Switch · 需要处理：<问题区第一条>`。额度不算问题。
 fn tray_tooltip(texts: &TrayTexts, problems: &[TrayProblem]) -> String {

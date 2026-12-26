@@ -1,130 +1,91 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AboutSection } from "@/components/settings/AboutSection";
 
-const update = vi.hoisted(() => ({
-  hasUpdate: false,
-  updateInfo: null as {
-    currentVersion: string;
-    availableVersion: string;
-  } | null,
-  isChecking: false,
-  autoUpdateSupported: true,
-  autoUpdateDownloading: false,
-  readyUpdate: null as { version: string } | null,
-  checkUpdate: vi.fn(async () => false),
-  resetDismiss: vi.fn(),
-  refreshAutoUpdate: vi.fn(async () => {}),
-  startAutoDownload: vi.fn(async () => {}),
+const mocks = vi.hoisted(() => ({
+  getVersion: vi.fn(),
+  openExternal: vi.fn(),
+  startTour: vi.fn(),
+  error: vi.fn(),
 }));
-
-const api = vi.hoisted(() => ({
-  installUpdateAndRestart: vi.fn(async () => true),
-  openPortableUpdateDownload: vi.fn(async () => {}),
-  checkUpdates: vi.fn(async () => {}),
-  openExternal: vi.fn(async () => {}),
-}));
-
-vi.mock("react-i18next", () => ({
-  useTranslation: () => ({
-    t: (key: string, options?: { version?: string }) =>
-      options?.version !== undefined ? `${key}:${options.version}` : key,
-  }),
-}));
-
-vi.mock("@/contexts/UpdateContext", () => ({
-  useUpdate: () => update,
-}));
-
+vi.mock("@tauri-apps/api/app", () => ({ getVersion: mocks.getVersion }));
 vi.mock("@/lib/api", () => ({
-  settingsApi: api,
-  providersApi: { updateTrayMenu: vi.fn(async () => {}) },
+  settingsApi: { openExternal: mocks.openExternal },
 }));
-
-vi.mock("@/lib/toast", () => ({
-  toast: { success: vi.fn(), error: vi.fn() },
+vi.mock("@/lib/onboardingTour", () => ({
+  startOnboardingTour: mocks.startTour,
 }));
+vi.mock("@/lib/toast", () => ({ toast: { error: mocks.error } }));
 
-vi.mock("@/components/WhatsNewDialog", () => ({
-  WhatsNewDialog: () => null,
-}));
+beforeEach(() => {
+  vi.clearAllMocks();
+  mocks.getVersion.mockResolvedValue("0.4.0");
+  mocks.openExternal.mockResolvedValue(undefined);
+});
 
-vi.mock("@tauri-apps/api/app", () => ({
-  getVersion: vi.fn(async () => "4.0.59"),
-}));
-
-const AVAILABLE = {
-  currentVersion: "4.0.59",
-  availableVersion: "9.9.9",
-};
-
-async function renderAbout(autoUpdateEnabled = false) {
-  render(
-    <AboutSection isPortable={false} autoUpdateEnabled={autoUpdateEnabled} />,
-  );
-  await screen.findByText("common.version v4.0.59");
-}
-
-describe("AboutSection update button", () => {
-  beforeEach(() => {
-    update.hasUpdate = false;
-    update.updateInfo = null;
-    update.isChecking = false;
-    update.autoUpdateSupported = true;
-    update.autoUpdateDownloading = false;
-    update.readyUpdate = null;
-    update.checkUpdate.mockResolvedValue(false);
-  });
-
-  it("disables the button and shows download status during auto download", async () => {
-    update.hasUpdate = true;
-    update.updateInfo = AVAILABLE;
-    update.autoUpdateDownloading = true;
-    await renderAbout(true);
-
-    const button = screen.getByRole("button", {
-      name: "autoUpdate.downloadingInline",
-    });
-    expect(button).toBeDisabled();
-    // 按钮和说明行显示同一句文案
-    expect(screen.getAllByText("autoUpdate.downloadingInline")).toHaveLength(2);
-
-    fireEvent.click(button);
-    expect(api.installUpdateAndRestart).not.toHaveBeenCalled();
-    expect(update.checkUpdate).not.toHaveBeenCalled();
-  });
-
-  it("keeps the button clickable to install once an update is available", async () => {
-    update.hasUpdate = true;
-    update.updateInfo = AVAILABLE;
-    await renderAbout();
-
-    const button = screen.getByRole("button", {
-      name: "settings.updateTo:9.9.9",
-    });
-    expect(button).toBeEnabled();
-
-    await userEvent.click(button);
-    expect(api.installUpdateAndRestart).toHaveBeenCalledTimes(1);
-    expect(update.resetDismiss).toHaveBeenCalled();
-  });
-
-  it("disables the button while checking for updates", async () => {
-    update.isChecking = true;
-    await renderAbout();
-
+describe("FrameAI AboutSection", () => {
+  it("shows local version, FrameAI brand and upstream license attribution", async () => {
+    render(<AboutSection isPortable={false} />);
     expect(
-      screen.getByRole("button", { name: "settings.checking" }),
-    ).toBeDisabled();
+      await screen.findByText("common.version v0.4.0"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("FrameAI")).toBeInTheDocument();
+    expect(
+      screen.getByText("Based on CC Switch v4.0.62 · MIT License"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("settings.portableMode")).not.toBeInTheDocument();
   });
 
-  it("runs an update check when no update is pending", async () => {
-    await renderAbout();
-
+  it("retains portable mode and manual onboarding replay", async () => {
+    render(<AboutSection isPortable />);
+    await screen.findByText("common.version v0.4.0");
+    expect(screen.getByText("settings.portableMode")).toBeInTheDocument();
     await userEvent.click(
-      screen.getByRole("button", { name: "settings.checkForUpdates" }),
+      screen.getByRole("button", { name: "tutorial.open" }),
     );
-    expect(update.checkUpdate).toHaveBeenCalledTimes(1);
+    expect(mocks.startTour).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens only the FrameAI releases destination through the safe opener", async () => {
+    render(
+      <AboutSection
+        isPortable={false}
+        autoUpdateEnabled
+        onAutoSave={vi.fn()}
+      />,
+    );
+    await screen.findByText("common.version v0.4.0");
+    expect(mocks.openExternal).not.toHaveBeenCalled();
+    await userEvent.click(
+      screen.getByRole("button", { name: "settings.releaseNotes" }),
+    );
+    expect(mocks.openExternal).toHaveBeenCalledTimes(1);
+    expect(mocks.openExternal).toHaveBeenCalledWith(
+      "https://github.com/helloasv/FrameAI/releases",
+    );
+    expect(screen.queryByRole("switch")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", {
+        name: /checkForUpdates|updateTo|officialWebsite|starOnGithub/,
+      }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("reports a failed release-page opener", async () => {
+    mocks.openExternal.mockRejectedValueOnce(new Error("unavailable"));
+    render(<AboutSection isPortable={false} />);
+    await userEvent.click(
+      screen.getByRole("button", { name: "settings.releaseNotes" }),
+    );
+    expect(mocks.error).toHaveBeenCalledWith("settings.openReleaseNotesFailed");
+  });
+
+  it("shows an unknown local version when the native version request fails", async () => {
+    mocks.getVersion.mockRejectedValueOnce(new Error("unavailable"));
+    render(<AboutSection isPortable={false} />);
+    expect(
+      await screen.findByText("common.version vcommon.unknown"),
+    ).toBeInTheDocument();
   });
 });

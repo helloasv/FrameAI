@@ -2082,10 +2082,29 @@ pub async fn startup(state: &AppState) {
 }
 
 async fn startup_app(state: &AppState, app: &AppType) -> Result<(), String> {
+    let device = DeviceStore::for_device();
+    let mut mode = state::mode_state(&device, app.as_str()).map_err(err)?;
+    // PROXY_MANAGED 和本地路由地址也可能属于仍在运行的原 CC Switch。
+    // 仅初始化过直连模式或同步来的 enabled 标记不是本机写入凭据。
+    // 没有本分支的设备记录/旧备份时，启动不能接管或清理别人的路由。
+    let live_placeholder = state.proxy_service.live_has_proxy_placeholder(app);
+    if live_placeholder
+        && !mode.attached
+        && mode.contract.is_none()
+        && state::written(&device, app.as_str())
+            .map_err(err)?
+            .is_none()
+        && state.db.get_live_backup(app).await.map_err(err)?.is_none()
+    {
+        log::warn!(
+            "{} 的客户端路由没有 FrameAI 本机写入记录，启动时保持原配置",
+            app.as_str()
+        );
+        return Ok(());
+    }
     let had_backup = drain_legacy_backup(state, app).await;
-    let mut mode = current::mode_state(app);
     // 新版自己接上时写的占位符不算遗留物（比如重启更新时没来得及分离）。
-    let placeholder = !mode.attached && state.proxy_service.live_has_proxy_placeholder(app);
+    let placeholder = !mode.attached && live_placeholder;
     let legacy = had_backup || placeholder;
     let enabled = if *app == AppType::ClaudeDesktop {
         // 旧版按卡片决定 Desktop 走不走路由：直连指针是模型映射卡就是在用路由。只在第一次
@@ -2217,8 +2236,7 @@ async fn drain_legacy_backup(state: &AppState, app: &AppType) -> bool {
             return false;
         }
     };
-    let dir = crate::config::get_home_dir()
-        .join(".cc-switch")
+    let dir = crate::config::get_default_app_config_dir()
         .join("backups")
         .join("proxy-live-backup");
     let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%SZ");

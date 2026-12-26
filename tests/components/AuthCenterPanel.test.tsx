@@ -9,6 +9,10 @@ const mocks = vi.hoisted(() => ({
   canSwitchAgy: true,
 }));
 
+vi.mock("@/components/frameai/frame-store", () => ({
+  FrameStore: () => <div data-testid="frame-store" />,
+}));
+
 vi.mock("@/lib/query", () => ({
   useSettingsQuery: () => ({ data: mocks.settings }),
 }));
@@ -207,12 +211,18 @@ describe("AuthCenterPanel card order and visibility", () => {
     mocks.canSwitchAgy = true;
   });
 
-  it("keeps the default order before the sidebar is customized", () => {
+  it("puts ChatGPT first before the sidebar is customized", () => {
     render(<AuthCenterPanel />);
+    expect(
+      screen
+        .getByTestId("frame-store")
+        .compareDocumentPosition(screen.getByTestId("codex")) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
     expect(cardOrder()).toEqual([
+      "codex",
       "claude",
       "copilot",
-      "codex",
       "xai",
       "kimi",
       "dsh",
@@ -312,9 +322,9 @@ describe("AuthCenterPanel card order and visibility", () => {
   it("sets helpSide to top only for the last card when multiple cards render", () => {
     const { rerender } = render(<AuthCenterPanel />);
     expect(cardHelpSides()).toEqual([
+      ["codex", "bottom"],
       ["claude", "bottom"],
       ["copilot", "bottom"],
-      ["codex", "bottom"],
       ["xai", "bottom"],
       ["kimi", "bottom"],
       ["dsh", "bottom"],
@@ -417,7 +427,7 @@ describe("AuthCenterPanel card order and visibility", () => {
       hiddenAuthSections: ["github_copilot"],
     };
     render(<AuthCenterPanel />);
-    expect(cardOrder()).toEqual(["claude", "codex", "xai", "agy"]);
+    expect(cardOrder()).toEqual(["codex", "claude", "xai", "agy"]);
   });
 
   it("orders cards by authSectionOrder and appends unlisted sections in default order", () => {
