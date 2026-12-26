@@ -1,0 +1,672 @@
+import { titles, symbol, validStatus, stages, deliveryGuide } from "./app.js";
+
+const root = document.getElementById("membership");
+const identity = document.getElementById("identity");
+const notice = document.getElementById("notice");
+const params = new URLSearchParams(location.search);
+const features = ["chatgpt-plus", "claude-pro", "google-pro"];
+const labels = {
+  all: "全部",
+  chatgpt: "ChatGPT",
+  claude: "Claude",
+  google: "Google AI",
+  codex: "Codex",
+  guide: "入门指导",
+};
+const about = {
+  "chatgpt-go": "日常轻量问答、翻译和短文整理，适合先从基础套餐开始。",
+  "chatgpt-plus":
+    "日常写作、代码辅助和文件分析，适合经常使用 ChatGPT 的个人用户。",
+  "chatgpt-pro-100":
+    "面向频繁使用推理和编程工具的人。下单前请确认账号可选的 Pro 档位。",
+  "chatgpt-pro-200":
+    "适合长时间编程、复杂研究等高频任务。请先核对现有订阅及升级条件。",
+  "chatgpt-pro-500":
+    "为重度工作负载准备的高价档。请先让客服确认本账号可用档位及实际权益。",
+  "claude-pro": "阅读文档、梳理思路与编程辅助，适合日常个人使用。",
+  "claude-max":
+    "适合多轮长对话和高频代码任务。先核对现有 Claude 套餐及升级条件。",
+  "claude-ultra":
+    "面向高强度使用需求。是否可办、对应等级及用量限制须先逐项核实。",
+  "google-plus":
+    "借助 Gemini 完成日常问答、创作和学习。先确认个人账号的订阅资格。",
+  "google-pro": "面向常用 Gemini 进行研究、文档处理和创作的个人用户。",
+  "google-ultra-5x":
+    "适合高频多模态工作。先确认所需工具、地区可用性及额度规则。",
+  "google-ultra-20x":
+    "面向高强度创作需求，付款前逐项核对可用模型、额度和适用条件。",
+  "codex-credits":
+    "已有适用订阅时追加 250 点 Codex 用量。点数不能用来开通会员或抵扣 API 账单。",
+  install:
+    "指导你在 Windows 安装免费版 FrameAI，核对运行环境和首次启动。一对一安排一次。",
+  setup:
+    "协助整理工作区、配置已有工具和查看用量。你自行在官方页面完成登录与授权。",
+};
+const providers = {
+  chatgpt: ["ChatGPT", "https://chatgpt.com/", "https://chatgpt.com/pricing/"],
+  claude: ["Claude", "https://claude.ai/", "https://claude.com/pricing"],
+  google: [
+    "Google AI",
+    "https://one.google.com/",
+    "https://one.google.com/about/google-ai-plans/",
+  ],
+  codex: ["Codex", "https://chatgpt.com/codex", "https://chatgpt.com/codex"],
+  guide: [
+    "FrameAI",
+    "https://ai.thelinkfx.com/",
+    "https://github.com/helloasv/FrameAI",
+  ],
+};
+const cat = (id) =>
+  ["install", "setup"].includes(id) ? "guide" : id.split("-")[0];
+const unit = (id) =>
+  cat(id) === "guide" ? "一次指导" : cat(id) === "codex" ? "250 点" : "1 个月";
+const intent = (id) =>
+  cat(id) === "guide"
+    ? "远程指导"
+    : cat(id) === "codex"
+      ? "已有订阅加购"
+      : "本人账号充值";
+const icon = (id) =>
+  cat(id) === "guide"
+    ? '<img src="/logo.svg" width="34" height="34" alt="">'
+    : symbol(cat(id));
+const money = (n) =>
+  n === null
+    ? "待报价"
+    : Number.isInteger(n)
+      ? "¥" + n.toLocaleString("zh-CN")
+      : "价格待更新";
+const esc = (value) =>
+  String(value ?? "").replace(
+    /[&<>"']/g,
+    (c) =>
+      ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[
+        c
+      ],
+  );
+const act = (go, text, style = "link") =>
+  `<button type="button" class="${style}" data-go="${go}">${text}</button>`;
+const external = (url, text) =>
+  `<a class="link" href="${url}" target="_blank" rel="noopener noreferrer">${text} ↗</a>`;
+const moment = (t) =>
+  esc(
+    new Date(t * 1000).toLocaleString("zh-CN", {
+      hour12: false,
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    }),
+  );
+const validId = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+const product = (
+  id,
+) => `<a class="product ${cat(id)}" href="?service=${id}#catalog" data-item="${id}">
+   <span class="tile">${icon(id)}</span><h3>${titles.get(id)}</h3><p>${about[id]}</p>
+   <span class="cost"><b>${money(prices.get(id))}</b> / ${unit(id)}<i aria-hidden="true">↗</i></span></a>`;
+const selected = params.get("service");
+let sku = titles.has(selected) ? selected : "chatgpt-plus";
+let user = null,
+  contact = {},
+  consultation = null,
+  prices = new Map();
+let page = "",
+  resume = "catalog",
+  group = "all",
+  orderId = "",
+  legacyEmail = "",
+  last = null;
+let epoch = 0,
+  timer,
+  toastTimer,
+  busy = false,
+  draft = null,
+  sessionReady = false;
+function say(text) {
+  clearTimeout(toastTimer);
+  notice.textContent = text;
+  notice.hidden = false;
+  toastTimer = setTimeout(() => {
+    notice.hidden = true;
+  }, 4500);
+}
+async function api(endpoint, payload = {}) {
+  const catalog = endpoint === "catalog";
+  const url = catalog
+    ? "/api/catalog"
+    : endpoint === "legacy"
+      ? "/api/order-status"
+      : "/api/portal/" + endpoint;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 15000);
+  try {
+    const res = await fetch(url, {
+      method: catalog ? "GET" : "POST",
+      mode: "same-origin",
+      credentials: "same-origin",
+      cache: "no-store",
+      redirect: "error",
+      signal: controller.signal,
+      referrerPolicy: "no-referrer",
+      ...(catalog
+        ? {}
+        : {
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+          }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok)
+      throw Object.assign(new Error("request"), {
+        status: res.status,
+        code: data.error,
+      });
+    return data;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+function message(e) {
+  if (e.code === "invalid_contact") return "请核对联系邮箱的格式。";
+  if (e.status === 429) return "操作较频繁，请稍后重试。";
+  if (e.status === 401) return "用户名或密码不正确，或登录已过期。";
+  if (e.status === 404)
+    return "没有找到有效订单。请核对查单方式、订单号和原邮箱。";
+  if (e.status === 400)
+    return "请核对所填内容，用户名仅支持英文字母、数字、下划线和短横线。";
+  if (e.status === 409 && page === "register")
+    return "这个用户名暂不可用，请选择其他用户名。";
+  if (e.status === 409) return "订单信息已变化，请刷新后核对。";
+  return "服务暂时没有响应，请稍后重试。若已经提交，请先查看我的订单。";
+}
+function applySession(data) {
+  sessionReady = true;
+  user = data.user;
+  contact = data.contact || {};
+  consultation = data.consultation || null;
+  identity.innerHTML = user
+    ? `${user.role !== "customer" ? '<a href="/admin">工作台</a>' : ""}<button class="account" data-go="orders">${esc(user.username)}</button>${act("logout", "退出", "plain")}`
+    : act("login", "登录", "plain") + act("register", "注册", "btn small");
+}
+async function loadPrices() {
+  const { items } = await api("catalog");
+  const next = new Map(items.map(({ id, price }) => [id, price]));
+  for (const id of titles.keys()) {
+    const p = next.get(id);
+    if (p !== null && !(Number.isSafeInteger(p) && p >= 1 && p <= 100000))
+      throw Error("price");
+  }
+  prices = next;
+}
+function frame(content, focus = true) {
+  root.innerHTML = content;
+  if (focus) {
+    root.focus({ preventScroll: true });
+    document.documentElement.scrollTop = 0;
+  }
+}
+const steps = `<section class="process"><div><span>01</span><b>选好套餐</b><p>查看价格、时长和申请条件。</p></div><div><span>02</span><b>确认后付款</b><p>客服核对资格，再提供本单支付宝入口。</p></div><div><span>03</span><b>在原账号验收</b><p>随时查进度，办理后回到对应平台核对。</p></div></section>`;
+function home() {
+  return `<section class="hero">
+    <div class="pitch"><span class="eyebrow"><span class="dot"></span> FRAMEAI　/　会员商店</span>
+      <h1>常用 AI 会员，<br><em>一处选购。</em></h1>
+      <p>比较套餐，用自己的账号充值。<br>付款前先核对，办理进度随时查。</p>
+      <div class="actions">${act("catalog", "浏览全部商品　→", "btn")}${act("contact", "咨询客服", "outline")}</div>
+    </div>
+    <div class="showcase" aria-label="会员精选">${features.map((id, i) => `<a href="?service=${id}#catalog" class="pass ${cat(id)}" data-item="${id}"><span class="pass-icon">${icon(id)}</span><span><strong>${titles.get(id)}</strong><small>${intent(id)} · ${unit(id)}</small></span><b>${money(prices.get(id))}</b><span>↗</span></a>`).join("")}</div>
+  </section>${steps}
+  <div class="strip"><img src="/logo.svg" width="40" height="40" alt=""><div><strong>FrameAI 桌面端</strong><p>免费开源，一处管理常用 AI 工具与用量。</p></div><a class="link" href="downloads/FrameAI-CC-4.0.62-win-x64.zip" download>下载 Windows 版 ↓</a></div>`;
+}
+function catalog() {
+  const items = [...titles.keys()].filter(
+    (id) => group === "all" || cat(id) === group,
+  );
+  return `<header class="intro"><div><h1>选购套餐</h1><p>按份购买，网站不会自动续费。选择商品查看办理条件。</p></div>${act("contact", "不确定选哪款？问客服 →")}</header>
+    <div class="filters" aria-label="商品分类">${Object.entries(labels)
+      .map(
+        ([id, label]) =>
+          `<button data-filter="${id}" aria-pressed="${id === group}">${label}</button>`,
+      )
+      .join("")}</div>
+    <div class="grid">${items.map(product).join("")}</div>`;
+}
+function detail() {
+  const key = cat(sku),
+    [brand, site, plans] = providers[key],
+    price = prices.get(sku);
+  const guide = key === "guide",
+    credits = key === "codex";
+  const related = [...titles.keys()].filter((id) => cat(id) === key);
+  return `<div class="crumb">${act("catalog", "‹　全部商品")}<span>/</span>${brand}</div>
+    <div class="split"><article class="paper ${key}">
+    <div class="tile">${icon(sku)}</div><h1>${titles.get(sku)}</h1><p class="lead">${about[sku]}</p>
+    ${related.length > 1 ? `<div class="options">${related.map((id) => `<button data-item="${id}" aria-pressed="${sku === id}">${titles.get(id).replace(brand + " ", "")} · ${money(prices.get(id))}</button>`).join("")}</div>` : ""}
+    <section class="facts">
+      <h3>${guide ? "需要准备什么" : "我能购买吗？"}</h3>
+      <p>${guide ? "请准备 Windows 电脑、稳定网络和可用邮箱。软件本身免费，费用仅包含本次人工指导。" : `你需要能自行登录本人 ${brand} 账号，且所在地和账号符合平台条件。${credits ? "需已有支持点数加购的订阅。" : "已有订阅请先核对到期日及原扣款渠道，避免重复付费。"}`}</p>
+      ${guide ? "" : `<p>没有账号？${external(site, "前往官方注册")}　这里不出售成品账号或共享账号。</p>`}
+      <h3>交付内容</h3><p>${guide ? "人工确认时间后通过联系邮箱安排指导。实际操作由你完成。" : credits ? "为已有账号办理一次 250 点加购，不含订阅或 API 余额。" : `本人账号的 ${titles.get(sku)} 会员办理一次，期限 1 个月。不含 API 余额、第三方账号或兑换码。`}</p>
+      <p>${guide ? "" : `档位名称为本站商品标识，实际权益和额度以适用的${external(plans, "平台方案")}为准。`}${deliveryGuide(sku)}</p>
+      <h3>多久能办好？</h3><p>客服会在收款前确认能否办理、预计时间和售后条件。现阶段由人工核销与办理，不承诺即时到账。无法确认时请勿付款。</p>
+      <h3>如果没有到账</h3><p>在“我的订单”请求客服，保留订单号和商户付款记录。工作人员核对后处理补办或退款问题。请勿重复付款。</p>
+    </section></article>
+    <aside class="paper checkout"><span class="kicker">本单合计</span><div class="price">${money(price)} <small>/ ${unit(sku)}</small></div>
+    <dl><dt>商品类型</dt><dd>${intent(sku)}</dd><dt>购买数量</dt><dd>1 份</dd><dt>付款方式</dt><dd>支付宝 · 按单支付</dd><dt>交付方式</dt><dd>人工确认办理</dd></dl>
+    <button class="btn wide" data-go="buy" ${price === undefined ? "disabled" : ""}>${price === null ? "申请报价" : user ? "确认购买" : "注册后购买"}　→</button>
+    ${user ? "" : `<p class="center">已有账号？${act("login", "直接登录")}</p>`}
+    <div class="minor">${act("contact", "先咨询客服")}${act("share", "复制商品链接")}</div>
+    <p class="hint">${guide ? "指导全程由你操作。" : "请先确认本人账号可办理。"}切勿向任何人提供密码、验证码、会话或密钥。</p></aside></div>`;
+}
+function accountForm(register) {
+  return `<section class="paper narrow"><span class="kicker">FRAMEAI　/　个人账号</span>
+  <h1>${register ? "创建账号" : "登录 FrameAI"}</h1>
+  <p>${resume === "detail" ? "继续查看 " + titles.get(sku) + "，在个人中心跟进办理进度。" : "保存自己的订单，随时查看付款入口与办理进度。"}</p>
+  <form id="${register ? "register" : "login"}" method="post">
+    <label>用户名<input name="username" autocomplete="username" minlength="4" maxlength="32" pattern="[A-Za-z0-9_\\-]{4,32}" placeholder="4–32 位英文字母、数字、_ 或 -" required></label>
+    ${register ? '<label>联系邮箱<input name="email" type="email" maxlength="254" autocomplete="email" placeholder="用于接收客服回复" required></label>' : ""}
+    <label>FrameAI 密码<input name="password" type="password" minlength="10" maxlength="96" autocomplete="${register ? "new" : "current"}-password" placeholder="${register ? "至少 10 位，请使用独立密码" : "请输入密码"}" required></label>
+    ${register ? `<label class="check"><input type="checkbox" name="consent" required>同意保存账号资料用于登录、查单和客服回访。订单及预约保留 30 天。</label>` : ""}
+    <button class="btn wide">${register ? "创建并继续" : "登录"}</button>
+  </form>
+  <div class="minor">${register ? act("login", "已有账号，登录") : act("register", "创建新账号")}${act("legacy", "旧订单 / 桌面查单")}</div>
+  <p class="hint">请保存好用户名和密码。联系邮箱不用于登录或自动找回。${act("privacy", "隐私说明")}</p></section>`;
+}
+function confirmPage() {
+  return `<section class="paper narrow">${act("detail", "‹　商品详情")}<h1>确认订单</h1>
+  <div class="line">${icon(sku)}<strong>${titles.get(sku)}</strong><b>${money(prices.get(sku))}</b></div>
+  <dl><dt>内容</dt><dd>${intent(sku)} · ${unit(sku)}</dd><dt>联系邮箱</dt><dd>${esc(user.email)}</dd><dt>付款</dt><dd>人工确认后，支付宝支付</dd></dl>
+  <p>提交后可在“我的订单”查看。此时不会扣款。付款前请与客服确认适用条件、收款商户和交付时间。</p>
+  <form id="purchase" method="post"><label class="check"><input type="checkbox" name="consent" required>我已核对商品与价格，了解人工办理方式及售后流程，同意为本次服务保留订单信息 30 天。</label>
+  <button class="btn wide">${prices.get(sku) === null ? "申请报价" : "提交订单"}　→</button></form></section>`;
+}
+const copy = (value, label) =>
+  `<button class="link" data-copy="${esc(value)}">${label}</button>`;
+function contacts(specific) {
+  const info = { ...contact };
+  if (specific) info[specific.kind] = specific.value;
+  return `${info.wechat ? `<div class="line"><span>客服微信</span><strong>${esc(info.wechat)}</strong>${copy(info.wechat, "复制")}</div>` : ""}
+    ${info.email ? `<div class="line"><span>客服邮箱</span><strong>${esc(info.email)}</strong>${copy(info.email, "复制")}</div>` : ""}`;
+}
+function assistance() {
+  return `<article class="paper narrow"><span class="kicker">FRAMEAI　/　人工服务</span><h1>联系客服</h1>
+    <p>想确认套餐能不能办、需要多久或如何验收？可以先预约回访，无需付款。</p>
+    ${contacts()}
+    <h3>售前咨询</h3>
+    ${consultation ? `<p class="callout">已预约 · ${esc(titles.get(consultation.service))}。客服将通过你的联系邮箱回访。重新预约会更新这条请求。</p>` : ""}
+    <form id="consult" method="post"><label>想了解的商品<select name="service">${[...titles].map(([key, name]) => `<option value="${key}" ${sku === key ? "selected" : ""}>${name}</option>`).join("")}</select></label>
+    <p>${user ? "回访邮箱　" + esc(user.email) : "使用 FrameAI 账号登记，客服会通过你的联系邮箱回复。"}</p>
+    <button class="btn wide">${user ? (consultation ? "更新预约" : "预约人工回访") : "登录后预约"}</button></form>
+    <h3>已下单，需要售后？</h3><p>${act("orders", "我的订单 →")}　打开对应订单后点“请求客服”。</p>
+    <p class="hint">客服不会要求你交出第三方密码、验证码、登录会话或支付密码。只通过订单内的支付宝入口付款。</p></article>`;
+}
+function help() {
+  return `<article class="paper narrow"><h1>购买与售后</h1>
+    <h3>我没有账号怎么办？</h3><p>FrameAI 账号用来查单。会员需要你另有符合条件的本人平台账号，商品详情提供官方入口。本站不售卖成品账号。</p>
+    <h3>付款后在哪里充值？</h3><p>这些套餐由客服人工办理。返回订单点“我已付款，申请核对”，等待核销并跟进进度。订单号只用于定位订单，无需拿去兑换，也无需另找充值网站。</p>
+    <h3>我应该什么时候付款？</h3><p>先确认商品、实际权益、办理时间与退改条件。仅在本单出现支付宝入口后，核对商户和金额再支付。如果商户、金额或商品不符，请停止付款并请求客服。</p>
+    <h3>如果未到账或需要退款？</h3><p>从订单页请求人工客服，保留支付记录，等待核对。取消订单并不会自动退款。请勿重复付款，或向客服提供第三方登录信息。</p>
+    <div class="actions">${act("orders", "查看我的订单", "btn")}${act("contact", "联系客服")}</div></article>`;
+}
+function privacy() {
+  return `<article class="paper narrow"><h1>隐私说明</h1><p>FrameAI 保存用户名、密码的加盐摘要和联系邮箱，供账号登录、查单和人工联系。浏览器使用必要的登录 Cookie，不在本地存储订单或第三方账号资料。</p>
+    <h3>订单与售前咨询</h3><p>保存商品、价格、联系邮箱、办理进度、专用付款入口和咨询记录，供本人与授权工作人员查看。订单及预约创建 30 天后按日清理。账号资料独立保存，不随订单清除。</p>
+    <h3>你的选择</h3><p>商品介绍无需登录。可随时退出账号，联系人工客服申请更正或删除个人资料。支付宝及各产品官网使用其自己的隐私规则。</p>
+    <p>请勿提供第三方登录密码、验证码、会话或银行卡资料。</p>${act("contact", "联系客服 →")}</article>`;
+}
+function oldLookup() {
+  return `<section class="paper narrow"><h1>旧订单与桌面订单</h1>
+    <p>仅查询未绑定网站账号的历史订单或 Windows 公测版订单。网站新订单请登录后查看。</p>
+    <form id="legacy" method="post"><label>订单号<input name="orderId" maxlength="36" required></label>
+    <label>下单邮箱<input name="email" type="email" maxlength="254" required></label>
+    <button class="btn wide">查看进度</button></form><div class="minor">${act("orders", "我的订单")}</div></section>`;
+}
+function orders(items) {
+  return `<header class="intro"><div><h1>我的订单</h1><p>最近 30 天 · ${esc(user.email)}</p></div>${act("legacy", "查旧订单 / 桌面订单")}</header>
+    ${consultation ? `<div class="callout">已预约 ${esc(titles.get(consultation.service))} 回访　${act("contact", "查看客服")}</div>` : ""}
+    <section class="paper history">${
+      items.length
+        ? items
+            .map(
+              (
+                item,
+              ) => `<button class="history-row ${cat(item.service)}" data-order="${esc(item.orderId)}">
+      <span class="tile">${icon(item.service)}</span><span><b>${esc(titles.get(item.service))}</b><small>${moment(item.createdAt)}　·　尾号 ${esc(item.orderId.slice(-6))}</small></span>
+      <span>${money(item.price)}</span><span class="badge">${esc(stages[item.stage]?.[0])}</span><span>›</span>
+    </button>`,
+            )
+            .join("")
+        : `<div class="empty"><h2>还没有网站订单</h2><p>选好套餐后，付款与办理进度都会显示在这里。</p>${act("catalog", "去选购", "btn")}</div>`
+    }</section>`;
+}
+function renderProgress(data, auto) {
+  const { stage, service, price, paymentUrl, supportRequested } = data;
+  const pay = paymentUrl && stage === "awaiting_payment";
+  const [label, description] = stages[stage];
+  const route = [
+    "pending",
+    "awaiting_payment",
+    "reported",
+    "paid",
+    "processing",
+    "done",
+  ];
+  const progress = route.indexOf(stage);
+  const site = providers[cat(service)][1];
+  frame(
+    `<div class="crumb">${act(legacyEmail ? "legacy" : "orders", "‹　返回查单")}<span>/</span>订单详情</div>
+    <div class="split" data-stage="${stage}"><section class="paper">
+      <div class="line">${icon(service)}<strong>${titles.get(service)}</strong><b>${money(price)}</b></div>
+      <h1>${label}</h1><p>${description}</p>
+      ${progress < 0 ? "" : `<ol class="progress">${["提交", "付款", "核对", "到账", "办理", "完成"].map((name, i) => `<li class="${i <= progress ? "on" : ""}" ${i === progress ? 'aria-current="step"' : ""}>${name}</li>`).join("")}</ol>`}
+      ${stage === "pending" ? '<div class="callout">客服确认可办理后，本页会出现专属支付宝付款按钮和二维码。现在无需付款。</div>' : ""}
+      ${pay ? `<section class="pay"><div id="qr"></div><div><b>支付宝 · ${money(price)}</b><p>核准商户和金额后支付，随后返回本页。未付款请勿上报。</p>${act("pay", "进入支付宝付款 ↗", "btn")}${act("reported", "我已付款，申请核对", "outline")}</div></section>` : ""}
+      ${["paid", "processing", "done"].includes(stage) ? `<div class="callout">${deliveryGuide(service)} ${cat(service) !== "guide" ? external(site, "前往对应平台") : ""}</div>` : ""}
+      <p class="hint">本单人工办理。无需另找兑换页面或输入 CDK。订单状态由工作人员更新，请以实际权益为准。</p>
+      <div class="serial">${data.orderId} ${copy(data.orderId, "复制单号")}</div>
+      <div class="minor">${act("refresh", "刷新进度")}<small>页面打开时定时更新</small></div>
+    </section><aside class="paper checkout"><h2>订单客服</h2>${contacts(data.contact)}
+    <p>${supportRequested ? "已进入客服待办，工作人员会通过下单邮箱联系你。" : "未收到服务或对付款有疑问？点下方按钮，客服会收到这笔订单的请求。"}</p>
+    <button data-go="support" class="outline wide" ${supportRequested ? "disabled" : ""}>${supportRequested ? "已请求客服" : "请求客服"}</button>
+    <p class="hint">不要分享验证码、密码、会话或 API 密钥。</p></aside></div>`,
+    !auto,
+  );
+  if (pay) {
+    const node = document.getElementById("qr");
+    import("./order-qr.js")
+      .then(({ renderPaymentQR }) => {
+        if (node.isConnected && last === data)
+          renderPaymentQR(node, paymentUrl);
+      })
+      .catch(() => {
+        node.textContent = "请使用付款按钮";
+      });
+  }
+}
+function resetProgress() {
+  clearTimeout(timer);
+  last = null;
+}
+function schedule() {
+  clearTimeout(timer);
+  timer = window.setTimeout(() => {
+    if (page !== "status") return;
+    if (!document.hidden && !busy) void progress("read", true).catch(failed);
+    else schedule();
+  }, 30000);
+}
+async function progress(action, auto = false) {
+  const key = ++epoch;
+  clearTimeout(timer);
+  try {
+    const data = await api(legacyEmail ? "legacy" : "status", {
+      orderId,
+      action,
+      ...(legacyEmail ? { email: legacyEmail } : {}),
+    });
+    if (key !== epoch) return;
+    if (!validStatus(data, orderId)) throw Error("status");
+    page = "status";
+    if (auto && JSON.stringify(last) === JSON.stringify(data)) return;
+    last = data;
+    renderProgress(data, auto);
+  } finally {
+    if (key === epoch && page === "status") schedule();
+  }
+}
+function navigate(target, replace = false) {
+  if (target === "orders" && !user) {
+    resume = "orders";
+    target = "login";
+  } else if (
+    (target === "login" || target === "register") &&
+    !["register", "login"].includes(page)
+  ) {
+    resume = ["detail", "contact", "orders"].includes(page) ? page : "catalog";
+  }
+  const url =
+    target === "detail"
+      ? "/?service=" + sku + "#catalog"
+      : target === "orders"
+        ? "/?orders=1"
+        : target === "home"
+          ? "/"
+          : "/#" + target;
+  if (!["confirm", "login", "register"].includes(target)) {
+    window.history[replace ? "replaceState" : "pushState"](null, "", url);
+  }
+  return show(target);
+}
+async function show(target) {
+  const key = ++epoch;
+  resetProgress();
+  legacyEmail = "";
+  page = target;
+  if (page === "orders") {
+    if (!user) {
+      resume = "orders";
+      return show("login");
+    }
+    frame('<div class="empty">正在读取订单…</div>');
+    const [info, result] = await Promise.all([api("session"), api("orders")]);
+    if (key !== epoch) return;
+    applySession(info);
+    if (!user) return show("login");
+    return frame(orders(result.items));
+  }
+  if (page === "contact") {
+    const info = await api("session");
+    if (key !== epoch) return;
+    applySession(info);
+  }
+  if (page === "confirm" && !user) return show("login");
+  const views = {
+    home,
+    catalog,
+    detail,
+    confirm: confirmPage,
+    contact: assistance,
+    legacy: oldLookup,
+    help,
+    privacy,
+    login: () => accountForm(false),
+    register: () => accountForm(true),
+  };
+  frame((views[target] || home)());
+}
+function restore() {
+  const url = new URL(location.href);
+  const item = url.searchParams.get("service");
+  if (titles.has(item)) {
+    sku = item;
+    return show("detail");
+  }
+  if (url.searchParams.get("orders") === "1") return show("orders");
+  const hash = url.hash.slice(1);
+  return show(
+    ["contact", "catalog", "privacy", "legacy", "help"].includes(hash)
+      ? hash
+      : "home",
+  );
+}
+function failed(e) {
+  if (e.status === 401 && user) {
+    applySession({ user: null, contact });
+    draft = null;
+    resume = "orders";
+    void show("login");
+  } else if (page === "orders") {
+    frame(
+      `<section class="paper narrow"><h2>订单暂时无法加载</h2>${act("orders", "重试")}</section>`,
+    );
+  }
+  say(message(e));
+}
+async function perform(task) {
+  if (busy) return;
+  busy = true;
+  root.setAttribute("aria-busy", "true");
+  try {
+    await task();
+  } catch (e) {
+    failed(e);
+  } finally {
+    busy = false;
+    root.removeAttribute("aria-busy");
+  }
+}
+async function finishForm(form) {
+  const read = (name) => form.elements.namedItem(name).value.trim();
+  if (form.id === "register" || form.id === "login") {
+    const data = {
+      username: read("username"),
+      password: form.elements.namedItem("password").value,
+    };
+    if (form.id === "register") data.email = read("email");
+    const info = await api(form.id, data);
+    applySession(info);
+    form.reset();
+    draft = null;
+    return navigate(resume, true);
+  }
+  if (form.id === "purchase") {
+    if (!user || !form.elements.namedItem("consent").checked) return;
+    const current = await api("session");
+    if (current.user?.username !== user.username) {
+      draft = null;
+      applySession(current);
+      await show("detail");
+      return say("当前登录账号已变化，请核对身份后重新确认。");
+    }
+    if (
+      !draft ||
+      draft.service !== sku ||
+      draft.expectedPrice !== prices.get(sku)
+    ) {
+      draft = {
+        service: sku,
+        expectedPrice: prices.get(sku),
+        requestId: crypto.randomUUID(),
+        consent: true,
+      };
+    }
+    let receipt;
+    try {
+      receipt = await api("purchase", draft);
+    } catch (e) {
+      if (e.code !== "price_changed") throw e;
+      draft = null;
+      await loadPrices();
+      await show("detail");
+      return say("商品价格已更新，请重新核对后下单。");
+    }
+    if (!validId.test(receipt.orderId)) throw Error("receipt");
+    orderId = receipt.orderId;
+    draft = null;
+    window.history.pushState(null, "", "/?orders=1");
+    page = "status";
+    frame(
+      `<article class="paper narrow"><h2>订单已提交</h2>${act("orders", "返回我的订单")}</article>`,
+    );
+    return progress("read");
+  }
+  if (form.id === "legacy") {
+    orderId = read("orderId").toLowerCase();
+    if (!validId.test(orderId)) return say("请核对完整的订单号。");
+    legacyEmail = read("email");
+    return progress("read");
+  }
+  if (form.id === "consult") {
+    sku = read("service");
+    if (!user) return navigate("login");
+    await api("consult", { service: sku });
+    await show("contact");
+    return say("已预约人工回访，请留意你的联系邮箱。");
+  }
+}
+async function click(node) {
+  const { go, item, order, filter, copy: value } = node.dataset;
+  if (item && titles.has(item)) {
+    sku = item;
+    return navigate("detail");
+  }
+  if (filter && Object.hasOwn(labels, filter)) {
+    group = filter;
+    return show("catalog");
+  }
+  if (order && validId.test(order)) {
+    orderId = order;
+    legacyEmail = "";
+    return progress("read");
+  }
+  if (value || go === "share") {
+    const str = value || location.origin + "/?service=" + sku + "#catalog";
+    try {
+      await navigator.clipboard.writeText(str);
+      say("已复制");
+    } catch {
+      say("请手动复制 " + str);
+    }
+    return;
+  }
+  if (go === "buy") return navigate(user ? "confirm" : "register");
+  if (go === "logout") {
+    applySession(await api("logout"));
+    draft = null;
+    orderId = "";
+    resume = "catalog";
+    return navigate("home", true);
+  }
+  if (go === "pay" && last?.paymentUrl && validStatus(last, orderId)) {
+    window.open(last.paymentUrl, "_blank", "noopener,noreferrer");
+    return;
+  }
+  if (go === "support" || go === "reported" || go === "refresh")
+    return progress(go === "refresh" ? "read" : go);
+  if (go === "catalog" || go === "detail") {
+    try {
+      await loadPrices();
+    } catch {
+      prices.clear();
+      say("价目暂时无法更新，请稍后重新打开商品。");
+    }
+  }
+  if (go) return navigate(go);
+}
+document.addEventListener("submit", (ev) => {
+  ev.preventDefault();
+  if (ev.target.checkValidity()) void perform(() => finishForm(ev.target));
+});
+document.addEventListener("click", (ev) => {
+  const node = ev.target.closest(
+    "[data-go],[data-order],[data-copy],[data-item],[data-filter]",
+  );
+  if (!node || node.disabled || ev.ctrlKey || ev.metaKey || ev.shiftKey) return;
+  ev.preventDefault();
+  if (!sessionReady) return say("正在连接商店，请稍后重试。");
+  void perform(() => click(node));
+});
+window.addEventListener("popstate", () => {
+  if (!busy) void restore().catch(failed);
+});
+window.addEventListener("pagehide", () => {
+  ++epoch;
+  resetProgress();
+});
+window.addEventListener("pageshow", (e) => {
+  if (e.persisted) location.reload();
+});
+async function start() {
+  const [session, market] = await Promise.allSettled([
+    api("session"),
+    loadPrices(),
+  ]);
+  if (session.status === "fulfilled") applySession(session.value);
+  else {
+    applySession({ user: null });
+    say("无法读取登录状态，请重新登录。");
+  }
+  if (market.status === "rejected") say("实时价格暂不可用，请稍后重试。");
+  await restore();
+}
+void start().catch(failed);

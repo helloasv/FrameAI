@@ -1,31 +1,71 @@
 <!doctype html>
 <html lang="zh-CN">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta name="theme-color" content="#f7f7f2">
-  <meta name="description" content="FrameAI 会员充值与续费。选购 ChatGPT、Claude、Google AI 会员和 Codex 点数，每次购买 1 份，提交订单后人工联系确认，不自动扣款。">
-  <link rel="canonical" href="https://ai.thelinkfx.com/">
-  <link rel="icon" href="logo.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="styles.css">
-  <link rel="stylesheet" href="booking.css">
-  <title>FrameAI · AI 会员充值</title>
-</head>
-<body class="frame-market">
-  <header class="market-head wrap">
-    <a class="wordmark" href="/" aria-label="FrameAI 首页"><img src="logo.svg" width="30" height="30" alt="">FrameAI</a>
-    <a class="download" href="downloads/FrameAI-CC-4.0.62-win-x64.zip" download><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>免费下载 Windows 版</a>
-  </header>
-  <main id="catalog" class="wrap">
-    <div id="membership"><noscript>请开启 JavaScript 加载套餐与实时价格。页面不会自动扣款。</noscript></div>
-  </main>
-  <footer class="market-foot wrap">
-    <span>FrameAI · Windows x64 公测 5</span>
-    <details id="download"><summary>下载说明</summary><p>免费开源 · 需 WebView2 · 未签名。请核对校验值再解压。实际账号请以目标客户端显示为准。</p>
-      <a href="downloads/SHA256SUMS.txt">SHA256 校验</a> · <a href="downloads/FrameAI-CC-4.0.62-source.zip" download>源码 ZIP</a></details>
-    <a href="https://github.com/helloasv/FrameAI" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
-    <a href="https://github.com/farion1231/cc-switch" target="_blank" rel="noopener noreferrer">CC Switch · MIT</a>
-  </footer>
-  <script type="module" src="booking.js"></script>
-</body>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="theme-color" content="#f6f9fb" />
+    <meta
+      name="description"
+      content="比较 ChatGPT、Claude 和 Google AI 的会员方案，了解办理条件和价格。登录 FrameAI 查看自己的订单，付款前可预约人工客服。"
+    />
+    <link rel="canonical" href="https://ai.thelinkfx.com/" />
+    <link rel="icon" href="/logo.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="styles.css" />
+    <title>FrameAI · AI 会员商店</title>
+  </head>
+  <body>
+    <header class="top">
+      <div class="wrap">
+        <a class="brand" href="/"
+          ><img src="/logo.svg" alt="" width="30" height="30" />FrameAI</a
+        >
+        <nav aria-label="主要导航">
+          <a href="#catalog" data-go="catalog">商品</a
+          ><a href="?orders=1" data-go="orders">我的订单</a
+          ><button data-go="contact">联系客服</button>
+        </nav>
+        <div id="identity"></div>
+      </div>
+    </header>
+    <main id="membership" class="wrap" tabindex="-1">
+      <h1>AI 会员商店</h1>
+      <p>ChatGPT · Claude · Google AI</p>
+      <p>正在读取套餐与价格…</p>
+      <noscript>请启用 JavaScript 以查看商品、付款和订单。</noscript>
+    </main>
+    <div id="notice" role="status" aria-live="polite" hidden></div>
+    <footer class="market-foot wrap">
+      <div>
+        <strong>FrameAI</strong>　独立服务商 <span>·</span> 非各品牌官方商店
+      </div>
+      <div>
+        <button data-go="help">购买与售后</button
+        ><button data-go="privacy">隐私说明</button>
+        <a href="downloads/FrameAI-CC-4.0.62-win-x64.zip" download
+          >Windows 公测 5 ↓</a
+        >
+        <details>
+          <summary>开源与校验</summary>
+          <p>便携版 · 需 WebView2 · 未签名</p>
+          <a href="downloads/SHA256SUMS.txt">SHA256</a>
+          <a href="downloads/FrameAI-CC-4.0.62-source.zip" download
+            >公测 5 源码</a
+          >
+          <a
+            href="https://github.com/helloasv/FrameAI"
+            target="_blank"
+            rel="noopener noreferrer"
+            >GitHub ↗</a
+          >
+          <a
+            href="https://github.com/farion1231/cc-switch"
+            target="_blank"
+            rel="noopener noreferrer"
+            >CC Switch · MIT</a
+          >
+        </details>
+      </div>
+    </footer>
+    <script type="module" src="/store.js"></script>
+  </body>
 </html>

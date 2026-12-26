@@ -1,4 +1,4 @@
-// Identical storefront on the website and in the desktop client.
+// Shared product data, progress validation, and the legacy desktop storefront.
 // Only fixed copy is rendered as HTML. All server and user values use textContent.
 export const groups = [
   { id: 'chatgpt', name: 'ChatGPT', subtitle: 'Go、Plus 与 Pro 系列', items: [
@@ -21,7 +21,7 @@ export const titles = new Map([
   ...extras,
 ]);
 
-function symbol(group) {
+export function symbol(group) {
   const icons = {
     chatgpt: Array.from({length:6}, (_, i) => '<path transform="rotate(' + i * 60 + ' 20 20)" d="M20 24.6 11.5 19.7V10.8C11.5 2 24.8-.8 28.1 9.6" />').join(''),
     claude: Array.from({length:13}, (_, i) => '<path stroke-width="4.3" stroke-linecap="square" transform="rotate(' + i * 360/13 + ' 20 20)" d="M20 20 19 ' + (i % 2 ? 4 : 5.8) + '" />').join(''),
@@ -35,7 +35,7 @@ const priceText = price => price === null ? '询价' : '¥' + price.toLocaleStri
 const unitText = id => id === 'codex-credits' ? '250 点 / 份 · 需已有可用订阅' : ['install', 'setup'].includes(id) ? '1 次指导 / 份' : '1 个月 / 份';
 const orderIdPattern = /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const paymentPattern = /^https:\/\/qr\.alipay\.com\/[A-Za-z0-9_-]{6,160}(?![\s\S])/;
-const stages = {
+export const stages = {
   pending: ['待人工确认 · 未付款', '等待人工确认价格和办理方式，暂不付款。'],
   awaiting_payment: ['待付款', '请在支付宝核对收款商户及本单准确金额。付款后返回本页申请人工核对。'],
   reported: ['已上报付款 · 待人工核对', '上报不代表已付款。请勿重复付款，等待人工核对实际到账。'],
@@ -46,14 +46,14 @@ const stages = {
   legacy_confirmed: ['旧单 · 已人工确认', '旧单确认记录不代表已付款；请联系人工核实付款和办理情况。'],
   legacy_done: ['旧单 · 已标记完成', '旧单没有可核实的收款记录；请核对实际结果或请求客服。'],
 };
-function validStatus(body, id) {
+export function validStatus(body, id) {
   return body && body.orderId === id && orderIdPattern.test(body.orderId) && titles.has(body.service) &&
     (body.price === null || (Number.isSafeInteger(body.price) && body.price >= 1 && body.price <= 100000)) &&
     Object.hasOwn(stages, body.stage) && typeof body.supportRequested === 'boolean' &&
     (body.paymentUrl === null || (body.stage === 'awaiting_payment' && body.price !== null && typeof body.paymentUrl === 'string' && paymentPattern.test(body.paymentUrl))) &&
     (body.contact === null || (['wechat', 'email'].includes(body.contact?.kind) && typeof body.contact.value === 'string' && body.contact.value.trim().length > 0 && body.contact.value.length <= 254 && !/[\u0000-\u001f\u007f]/.test(body.contact.value)));
 }
-function deliveryGuide(service) {
+export function deliveryGuide(service) {
   if (service.startsWith('chatgpt-')) return '官方核对：打开 ChatGPT → 设置 → 订阅，核对当前方案与有效期。';
   if (service.startsWith('claude-')) return '官方核对：打开 Claude → 设置 → Billing，核对当前方案与账单。';
   if (service.startsWith('google-')) return '官方核对：打开 Google One → 会员方案，核对当前方案与有效期。';
