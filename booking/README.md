@@ -1,6 +1,15 @@
-# FrameAI orders · v3
+# FrameAI orders · v4
 
-Python 3.10+ with local SQLite, bound to 127.0.0.1:18761 behind Nginx. Customers can submit an order, look up its progress, request support or report a payment. Staff issue an individual merchant payment link and verify actual receipt manually. No payment processor, provider sign-in, automatic email, third-party fulfilment or administrator web interface is included. Keep the database, contacts, order links, receipts and credentials out of source and logs.
+Python 3.10+ with local SQLite, bound to 127.0.0.1:18761 behind Nginx. Customers can submit an order, look up its progress, request support or report a payment. Staff issue an individual merchant payment link and verify actual receipt manually. No payment processor, provider sign-in, automatic email, or third-party fulfilment is included. Keep the database, contacts, order links, receipts and credentials out of source and logs.
+
+## Website accounts and workbench
+
+Serve the new storefront and `/admin` on the same HTTPS origin. Use the exact proxy rules in nginx.example.conf, including rate limits per client, and retain Origin and Cookie headers. Every portal request is POST with an application/json body, under `/api/portal/`. The session cookie is secure, host-only and HTTP-only. A session lasts 12 hours. Usernames are 4–32 ASCII letters, digits, hyphens or underscores. Use a unique password of 10–96 characters. No password or identity recovery by unverified email.
+
+- `session`, `login`, `register`, `logout` expose the current user and public business contacts. Registration is customer-only unless a valid one-use invite is supplied. A system operator runs `sudo python3 -I /opt/frameai-booking/booking.py invite admin` in a private terminal. Never log, publish or send an invite link in a URL. Use it within one hour on the workbench registration tab. Administrators can issue staff invites there. Root can revoke access with `disable USERNAME`, invalidating all sessions.
+- `purchase`, `orders`, `status` scope orders to the session owner. Legacy orders remain anonymous and cannot be linked by reusing an email address. The anonymous APIs below cannot access account orders. Unknown prices require a one-time quote. `consult` creates one pending presale request per account, independent of any payment.
+- Staff or administrators use `queue`, `manage` and `resolve`. Only administrators can use `price`, `contact` or `invite`. A global public business contact is used unless a per-order override exists. Merchant payment links remain order-specific. Administrators must check the settlement independently.
+- Accounts are retained separately. Orders, consultations and operation records are pruned after 30 days. The active queue includes open work and up to 1,000 completed records. Test account isolation and both interfaces with `node website/portal.integration.cjs` before deployment.
 
 ## Public contract
 
@@ -52,7 +61,7 @@ Origin 403, oversize body 413, unsupported content type 415, database unavailabl
 HTML error; clients must handle non-JSON responses. Origin is a browser request
 check, not authentication or spam prevention. No CORS or public order list. The loopback health check remains private.
 
-## Customer progress
+## Legacy and desktop customer progress
 
 `POST /api/order-status` requires the same Origin, JSON and size controls as order creation. The only fields are `orderId` (UUIDv4), `email` (the original address) and `action` (`read`, `support`, `reported`). The order number and email permit limited access to one order. This does not establish ownership of the email address. Do not put them in URLs or telemetry. Expired, missing and nonmatching orders return 404. A conflict returns 409. The response contains only orderId, service, price, stage, paymentUrl, contact and supportRequested. The last two actions record a support request or a claim to be reviewed. Neither verifies payments.
 
@@ -80,7 +89,7 @@ Default `FRAMEAI_DB=/var/lib/frameai-booking/orders.sqlite3` is set explicitly i
 both service units. The database is mode 0600 in a mode 0700 directory; SQLite
 journals inherit umask 0077. Do not set the database to a shared directory: the
 application enforces mode 0700 on its direct parent. Code is root-owned and the
-service user cannot edit it. Schema creation and the v3 migration run automatically at startup; review the
+service user cannot edit it. Schema creation and the v4 migration run automatically at startup; review the
 migration and rollback section before upgrading a database with retained orders. Keep SQLite files off NFS/network shares.
 
 Merge `nginx.example.conf` into the existing Nginx configuration: zone directives
@@ -116,9 +125,11 @@ A merchant must handle expired links, disputes, transaction closure and refunds 
 
 ## Migration and rollback
 
-Stop writers and the prune timer. Back up SQLite consistently outside the site in a 0700 directory with 0600 files. Preserve the same retention boundary. Upgrade the CLI and service together. Run the synthetic tests and check the restricted Nginx POST route and rate limits. The migration uses a write transaction and sets user_version=3. Pre-v2 databases first migrate to the ten-column order layout. Existing order values and catalog prices are preserved. A new progress table has a cascading foreign key to orders. Older confirmed and done rows become legacy_confirmed or legacy_done without assuming payment. Verify both directions of the original order and price comparisons, foreign keys, health and the prune timer.
+Stop writers and the prune timer. Back up SQLite consistently outside the site in a 0700 directory with 0600 files. Preserve the same retention boundary. Upgrade the CLI and service together. Run the synthetic tests and check the restricted Nginx POST route and rate limits. The migration uses a write transaction and sets user_version=4. Pre-v2 databases first migrate to the ten-column order layout. Existing order values and catalog prices are preserved. The progress table has a cascading foreign key to orders. Older confirmed and done rows become legacy_confirmed or legacy_done without assuming payment. Verify both directions of the original order and price comparisons, foreign keys, health and the prune timer.
 
-A pre-upgrade backup may only be restored before intake resumes and when no newer writes would be lost. Once v3 accepts orders, keep the v3 service and database if reverting static files. Older binaries are not compatible with v3.
+Upgrading v3 to v4 adds account, session, invitation, ownership, consultation, audit and global contact tables within a write transaction. No old order is assigned to a new user. Check all existing orders, catalog rows and order_progress rows in both directions before reopening intake. Test anonymous desktop compatibility and the separate authenticated routes.
+
+A pre-upgrade backup may only be restored before intake resumes and when no newer writes would be lost. Once v4 accepts orders, keep the v4 service and database if reverting static files. Older binaries are not compatible with v4.
 
 ## Isolated checks
 

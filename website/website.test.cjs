@@ -67,41 +67,63 @@ const moduleUri = (source) =>
       );
       assert.equal(
         button.getAttribute("aria-label"),
-        titles.get(id) + " · " + (id === "codex-credits" ? "250 点 / 份 · 需已有可用订阅" : ["install", "setup"].includes(id) ? "1 次指导 / 份" : "1 个月 / 份") + " · " + (price === null ? "询价" : "¥" + price) + " · " + (price === null ? "询价" : "购买"),
+        titles.get(id) +
+          " · " +
+          (id === "codex-credits"
+            ? "250 点 / 份 · 需已有可用订阅"
+            : ["install", "setup"].includes(id)
+              ? "1 次指导 / 份"
+              : "1 个月 / 份") +
+          " · " +
+          (price === null ? "询价" : "¥" + price) +
+          " · " +
+          (price === null ? "询价" : "购买"),
       );
-      assert.equal(button.querySelector(".ms-action").textContent, price === null ? "询价" : "购买");
+      assert.equal(
+        button.querySelector(".ms-action").textContent,
+        price === null ? "询价" : "购买",
+      );
     }
     assert.equal(document.querySelector(".ms-load").hidden, true);
     assert.match(document.querySelector(".market-foot").textContent, /公测 5/);
-    assert.equal(document.querySelector('.ms-orders').textContent, '我的订单');
-    assert.equal(document.querySelectorAll('dialog')[1].className, 'ms-orders-modal');
+    assert.equal(document.querySelector(".ms-orders").textContent, "我的订单");
+    assert.equal(
+      document.querySelectorAll("dialog")[1].className,
+      "ms-orders-modal",
+    );
     assert.equal(titles.get("claude-max"), "Claude Max 5×");
     assert.match(titles.get("codex-credits"), /250 点/);
-    assert.equal(document.querySelector(".ms-intro h1").textContent, "AI 会员与点数");
+    assert.equal(
+      document.querySelector(".ms-intro h1").textContent,
+      "AI 会员与点数",
+    );
     assert.match(read("booking.css"), /prefers-reduced-motion/);
-    assert.match(read("styles.css"), /prefers-color-scheme:dark/);
+    assert.match(read("styles.css"), /prefers-reduced-motion/);
     assert.match(
       document.querySelector(".ms-note").textContent,
       /无需提供密码或验证码/,
     );
     for (const file of [
       "styles.css",
-      "booking.css",
-      "booking.js",
+      "store.js",
       "app.js",
       "logo.svg",
+      "admin.html",
+      "admin.css",
+      "admin.js",
+      "order-qr.js",
     ]) {
-      assert.ok(fs.statSync(path.join(__dirname, file)).isFile());
-      if (file !== "app.js") assert.ok(html.includes(file), file);
+      assert.ok(fs.statSync(path.join(__dirname, file)).isFile(), file);
     }
     assert.equal(
-      document.querySelector('script[src="booking.js"]').type,
+      document.querySelector('script[src="/store.js"]').type,
       "module",
     );
-    assert.match(
-      read("booking.js"),
-      /import \{ mountShop \} from ['"]\.\/app\.js['"]/,
-    );
+    assert.match(read("store.js"), /from ["'].\/app\.js["']/);
+    assert.ok(document.querySelector('link[href="styles.css"]'));
+    assert.ok(document.querySelector('a[data-go="orders"]'));
+    assert.ok(document.querySelector('[data-go="contact"]'));
+    assert.equal(document.querySelector('script[src="booking.js"]'), null);
     for (const file of [
       "FrameAI-CC-4.0.62-win-x64.zip",
       "SHA256SUMS.txt",
@@ -125,7 +147,9 @@ const moduleUri = (source) =>
     for (const link of document.querySelectorAll('link:not([rel="canonical"])'))
       assert.ok(!/^https?:/.test(link.getAttribute("href")));
     for (const anchor of document.querySelectorAll('a[href^="#"]'))
-      assert.ok(document.getElementById(anchor.hash.slice(1)));
+      assert.ok(
+        anchor.dataset.go || document.getElementById(anchor.hash.slice(1)),
+      );
     console.log(
       "Website checks passed: shared ESM storefront, 15 backend-matched services, live prices/inquiry, local resources and downloads.",
     );

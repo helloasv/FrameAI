@@ -1,3 +1,12 @@
+# 网站更新 · FrameAI 会员商店与客服工作台
+
+- [官网](https://ai.thelinkfx.com/) 提供公开商品详情、账号注册、售前回访、个人订单和按单付款。登录后只显示当前账号创建的订单。
+- [工作台](https://ai.thelinkfx.com/admin) 通过邀请开通。管理员可以改价、统一设置客服微信及邮箱、邀请员工。员工可以查看新单提醒、发送本单收款链接、核销并跟进交付。页面开启时约每 15 秒检查一次。
+- 订单数据库升级至 v4。已有价格和历史进度保留，桌面公测 5 按原方式查单。此次更新只涉及网站与订单服务，未更换 Windows 制品。
+- 支付和办理仍需人工确认。没有启用自动扣款、自动发码或第三方直充。请勿提交第三方登录信息。
+
+---
+
 # FrameAI 4.0.62 · Windows x64 公测 5
 
 [我的订单](https://ai.thelinkfx.com/?orders=1) · [会员商城](https://ai.thelinkfx.com/) · [使用说明](https://github.com/helloasv/FrameAI/blob/main/README_ZH.md)

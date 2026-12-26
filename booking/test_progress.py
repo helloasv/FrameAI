@@ -206,6 +206,8 @@ class ProgressTests(StoreFixture, unittest.TestCase):
 
     def test_v2_failed_migration_rolls_back_and_concurrent_retry_is_safe(self):
         with self.store.connection() as db:
+            for table in ('portal_consultations', 'portal_order_owners', 'portal_sessions', 'portal_invites', 'portal_users', 'portal_contact', 'portal_audit'):
+                db.execute('DROP TABLE ' + table)
             db.execute('DROP TABLE order_progress')
             db.execute('PRAGMA user_version=2')
             db.execute('CREATE TABLE order_progress (sentinel TEXT)')
@@ -220,12 +222,14 @@ class ProgressTests(StoreFixture, unittest.TestCase):
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
             list(pool.map(lambda _: booking.Store(self.path), range(8)))
         with self.store.connection() as db:
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 3)
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], booking.SCHEMA_VERSION)
             self.assertEqual(db.execute('SELECT count(*) FROM order_progress').fetchone()[0], 1)
             self.assertEqual(db.execute('PRAGMA integrity_check').fetchone()[0], 'ok')
 
     def test_v2_migration_preserves_every_order_column_catalog_and_legacy_stages(self):
         with self.store.connection() as db:
+            for table in ('portal_consultations', 'portal_order_owners', 'portal_sessions', 'portal_invites', 'portal_users', 'portal_contact', 'portal_audit'):
+                db.execute('DROP TABLE ' + table)
             db.execute('DROP TABLE order_progress')
             db.execute('PRAGMA user_version=2')
             db.execute("UPDATE orders SET status='confirmed',price=73,receipt_price=29")
@@ -250,6 +254,8 @@ class ProgressTests(StoreFixture, unittest.TestCase):
         self.assertIsNone(self.store.show(self.order_id)['payment_url'])
         self.store.mutate(self.order_id, 'confirmed')
         with self.store.connection() as db:
+            for table in ('portal_consultations', 'portal_order_owners', 'portal_sessions', 'portal_invites', 'portal_users', 'portal_contact', 'portal_audit'):
+                db.execute('DROP TABLE ' + table)
             db.execute('DROP TABLE order_progress')
             db.execute("UPDATE orders SET status='done'")
             db.execute('PRAGMA user_version=2')

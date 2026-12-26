@@ -1,25 +1,30 @@
-# FrameAI 会员商城
+# FrameAI 会员商店
 
-[选购](https://ai.thelinkfx.com/) · [查单与付款](https://ai.thelinkfx.com/?orders=1) · [预选 Plus](https://ai.thelinkfx.com/?service=chatgpt-plus#catalog)
+[首页](https://ai.thelinkfx.com/) · [全部商品](https://ai.thelinkfx.com/#catalog) · [订单](https://ai.thelinkfx.com/?orders=1) · [咨询](https://ai.thelinkfx.com/#contact) · [客服工作台](https://ai.thelinkfx.com/admin)
 
-## 客户操作
+## 买家
 
-订单确认页显示商品、价格、规格和联系邮箱。订单创建后点「查看订单与付款」。回访时通过订单号与原邮箱查单。商户为该单设置支付宝付款链接后，客户可扫码或点击付款。付款后向商户报告，人工核对到账、办理并更新结果。没有付款链接或需要帮助时可请求人工客服。客服在后台为该单提供联系方式。没有自动发信、收款回调或第三方自动交付。
+首页展示三款推荐商品。公开商品链接形如 `/?service=chatgpt-plus#catalog`，打开即显示套餐介绍、规格、条件、办理时间和售后说明。可以直接分享。网站购买需要 FrameAI 用户名、独立密码和联系邮箱。用户可在付款前单独预约回访。微信与客服邮箱由商家统一设置。
 
-## 部署
+网站订单绑定到创建人的账号。登录后点“我的订单”查进度。桌面公测 5 及旧订单仍用原订单号与邮箱从“旧订单 / 桌面查单”查询。两种订单不会按邮箱自动关联。价格以服务器为准，改价保留已提交订单的金额。
 
-部署七个静态文件 `index.html`、`styles.css`、`logo.svg`、`app.js`、`booking.css`、`booking.js` 和 `order-qr.js`。二维码在本地生成，库版权与 MIT 声明随文件保留。确保服务器支持 JS 模块、同源连接与 HTTPS。下载文件单独校验和部署。独立的 website 分支与主分支的 website/ 目录一致。
+仅支持人工办理。确认资格后，工作人员发送该订单专用的支付宝商户收款链接。用户打开支付宝后核对商户和金额。付款上报只代表申请查账。用户无需提交第三方登录信息，订单号不能兑换。没有自动发信、支付回调或第三方自动充值。
 
-先按[订单服务说明](https://github.com/helloasv/FrameAI/tree/main/booking) 升级 v3 数据库、管理员命令和 Nginx。公开目录只含静态文件和已验证的下载。用户信息、付款链接和管理员脚本不得放入站点目录。价格由 `GET /api/catalog` 提供，`POST /api/bookings` 创建订单，`POST /api/order-status` 处理单笔查询、请求客服与付款上报。禁止在 URL 放入客户查询凭据。原订购客户端可以继续创建订单。
+## 工作台
 
-## 验证
+管理员首次使用服务器签发的限时邀请开通。登录后设置公开联系方式、管理商品价格，按需邀请客服。保持页面开启，工作台约每 15 秒检查新订单、付款上报、售后请求和售前回访。可在支持的浏览器开启系统通知。关页、休眠、浏览器节流或网络中断会影响提醒。客服在商户端核对到账后录入实收金额，依次核销、开始办理并确认实际交付。
 
-从完整仓库安装依赖后执行以下命令。集成测试还需要 Python 3 和 Node 24。
+## 部署与验证
+
+只发布九项静态资源，分别为 `index.html`、`styles.css`、`store.js`、`app.js`、`order-qr.js`、`logo.svg`、`admin.html`、`admin.css`、`admin.js`。保留二维码库许可。下载目录继续提供经过校验的 Windows 公测 5 及其对应源码，商城更新不更换客户端制品。
+
+先升级[订单服务 v4](https://github.com/helloasv/FrameAI/tree/main/booking)与 Nginx，再切换静态目录。HTTPS 同源 POST，保留浏览器 Cookie。历史 `booking.js` 只供兼容测试。不要发布数据库、测试、邀请码或运维脚本。
 
 ```sh
 node website/website.test.cjs
-node --test website/booking.test.cjs
+node --test website/admin.test.cjs website/booking.test.cjs
+node website/portal.integration.cjs
 node website/checkout.integration.cjs
 ```
 
-集成测试自动建立临时库，模拟访问者下单和管理员操作，拦截所有付款跳转。请勿用真实客户订单测试。下载目录包含 `FrameAI-CC-4.0.62-win-x64.zip`、`FrameAI-CC-4.0.62-source.zip` 和 `SHA256SUMS.txt`，应与同版 GitHub 公测发布一致。
+均采用临时库或模拟环境。支付跳转在本地截获，测试不会产生实际消费。
