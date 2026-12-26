@@ -189,6 +189,10 @@ test("fixed-price orders and null-price inquiries require email and consent and 
       assert.equal(sent[0].consent, true);
       assert.equal(f.get("form").hidden, true);
       assert.equal(f.get(".ms-receipt").hidden, false);
+      assert.match(f.get(".ms-status").textContent, /待人工确认 · 未付款/);
+      assert.match(f.get(".ms-receipt-detail").textContent, /1 份/);
+      assert.match(f.get(".ms-receipt-detail").textContent, price === null ? /待报价/ : new RegExp("¥" + price));
+      assert.match(f.get(".ms-receipt").textContent, /不自动发送邮件/);
       assert.match(f.get("output").textContent, /^[a-f0-9-]{36}$/);
       assert.equal(f.get("[type=email]").value, "");
       assert.equal(f.get("[type=checkbox]").checked, false);
@@ -206,6 +210,56 @@ test("fixed-price orders and null-price inquiries require email and consent and 
       );
     });
   }
+});
+
+test("all 15 priced products show purchase units and produce unpaid order receipts", async (t) => {
+  const { titles } = await app;
+  const items = [...titles.keys()].map((id, index) => ({ id, price: index + 1 }));
+  const sent = [];
+  const f = await fixture(t, {
+    catalog: async () => ({ status: 200, body: { items } }),
+    submit: async (data) => { sent.push({ ...data }); return response(data.expectedPrice); },
+  });
+  await f.shop.refresh();
+  for (const { id, price } of items) {
+    assert.equal(f.get(`[data-item="${id}"] .ms-action`).textContent, "购买");
+    f.open(id);
+    assert.equal(f.get("#ms-title").textContent, titles.get(id));
+    assert.match(f.get(".ms-order-unit").textContent, id === "codex-credits" ? /250 点.*需已有可用订阅/ : ["install", "setup"].includes(id) ? /1 次指导/ : /1 个月/);
+    assert.match(f.get(".ms-order-unit").textContent, /购买数量 1 份/);
+    f.fill();
+    f.send();
+    await tick();
+    assert.equal(sent.at(-1).service, id);
+    assert.equal(sent.at(-1).expectedPrice, price);
+    assert.equal(f.get(".ms-receipt").hidden, false);
+    assert.match(f.get(".ms-status").textContent, /未付款/);
+    f.get(".ms-done").click();
+  }
+  assert.equal(sent.length, 15);
+});
+
+test("a failed refresh removes old purchase availability until a fresh complete catalog", async (t) => {
+  let available = true;
+  const f = await fixture(t, {
+    catalog: async () => { await tick(); return available ? { status: 200, body: { items: f.items } } : { status: 503 }; },
+  });
+  await f.shop.refresh();
+  assert.equal(f.get('[data-item="install"]').disabled, false);
+  available = false;
+  const loading = f.shop.refresh();
+  assert.equal(f.get(".ms-grid").getAttribute("aria-busy"), "true");
+  await loading;
+  assert.equal(f.get(".ms-grid").getAttribute("aria-busy"), "false");
+  assert.equal(f.get('[data-item="install"]').disabled, true);
+  assert.equal(f.get('[data-item="install"] .ms-price').textContent, "待刷新");
+  f.open("install");
+  assert.equal(f.get("dialog").open, false);
+  available = true;
+  await f.shop.refresh();
+  f.open("install");
+  assert.equal(f.get("dialog").open, true);
+  assert.match(f.get(".ms-total").textContent, /¥29/);
 });
 
 test("pending submission blocks duplicate submits, closing and Escape", async (t) => {

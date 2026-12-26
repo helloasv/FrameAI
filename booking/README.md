@@ -8,6 +8,8 @@ Only `127.0.0.1:18761` is bound. Nginx supplies TLS and traffic limits; do not
 expose the Python listener through a public port or tunnel. No deployment has
 been performed by adding these examples.
 
+The same endpoint records a fixed-price order or a quote request. A successful receipt remains unpaid. See [the isolated checkout smoke tests](SANDBOX.md) for simulated payment and fulfilment coverage. No sandbox routes are registered on the production server.
+
 ## Public contract
 
 `GET /api/catalog` is public and returns only server-controlled whole-CNY prices:
@@ -22,7 +24,7 @@ claude-pro, claude-max, claude-ultra, google-plus, google-pro,
 google-ultra-5x, google-ultra-20x, codex-credits, install, setup
 ```
 
-New membership items initially have null prices. Existing guidance defaults remain
+For a fresh database, new membership items initially have null prices. Existing guidance defaults remain
 `install` 29 CNY and `setup` 59 CNY for compatibility; admins can change any item to
 an integer or `ask`. These are FrameAI request catalog labels, not proof of a vendor
 subscription, reseller authorization or an automated purchasing connection.

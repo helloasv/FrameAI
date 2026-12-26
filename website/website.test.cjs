@@ -67,10 +67,17 @@ const moduleUri = (source) =>
       );
       assert.equal(
         button.getAttribute("aria-label"),
-        titles.get(id) + " · " + (price === null ? "询价" : "¥" + price),
+        titles.get(id) + " · " + (id === "codex-credits" ? "250 点 / 份 · 需已有可用订阅" : ["install", "setup"].includes(id) ? "1 次指导 / 份" : "1 个月 / 份") + " · " + (price === null ? "询价" : "¥" + price) + " · " + (price === null ? "询价" : "购买"),
       );
+      assert.equal(button.querySelector(".ms-action").textContent, price === null ? "询价" : "购买");
     }
     assert.equal(document.querySelector(".ms-load").hidden, true);
+    assert.match(document.querySelector(".market-foot").textContent, /公测 4/);
+    assert.equal(titles.get("claude-max"), "Claude Max 5×");
+    assert.match(titles.get("codex-credits"), /250 点/);
+    assert.equal(document.querySelector(".ms-intro h1").textContent, "AI 会员与点数");
+    assert.match(read("booking.css"), /prefers-reduced-motion/);
+    assert.match(read("styles.css"), /prefers-color-scheme:dark/);
     assert.match(
       document.querySelector(".ms-note").textContent,
       /无需提供密码或验证码/,

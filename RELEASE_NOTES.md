@@ -1,21 +1,21 @@
-# FrameAI 4.0.62 · Windows x64 公测 3
+# FrameAI 4.0.62 · Windows x64 公测 4
 
-[下载与使用说明](https://github.com/helloasv/FrameAI/blob/main/README_ZH.md) · [会员商城](https://ai.thelinkfx.com/) · [CC Switch 上游](https://github.com/farion1231/cc-switch/tree/v4.0.62)
+[使用说明](https://github.com/helloasv/FrameAI/blob/main/README_ZH.md) · [会员商城](https://ai.thelinkfx.com/) · [上游 CC Switch](https://github.com/farion1231/cc-switch/tree/v4.0.62)
 
-## 一个页面管理账号
+## 工作台
 
-- 启动默认进入「账号」。按平台、名称或邮箱查找，直接看各账号的可查询额度。点「添加账号」选择平台，使用原有官方授权。ChatGPT 允许选择浏览器或设备代码登录。
-- 「API」「Skills」保留快捷入口。原有供应商、路由等功能收在「高级」。任务分工可生成规划和执行提示词，由用户复制到相应工具。
-- Codex 直连模式的「应用到 Codex」更新绑定的官方配置。多张匹配时手动选择。**运行中的 Codex 窗口可能仍保留原身份**，请保存工作并核对，必要时完整退出后重开。请勿同时使用多个配置管理器。
+- 保留「账号、会员充值、API、Skills」和「高级」。分段导航的选中标记随按钮移动，账号搜索、筛选、额度行和任务分工采用统一的明暗配色与焦点反馈。窄窗口会收起次要文字，支持系统减少动画偏好。
+- 「账号 → 添加账号」沿用官方授权。ChatGPT 可选浏览器或设备代码登录。Codex 直连模式的「应用到 Codex」更新绑定配置。运行中的 Codex 窗口可能仍保留原身份，请保存工作并在目标客户端核对，必要时完整退出再打开。
 
-## 软件内和网页都可询价
+## 标价下单
 
-- 支持 ChatGPT、Claude、Google AI 会员和 Codex 点数。网页首页直接显示套餐，安装与配置指导收在下方。软件仍免费。
-- 选择套餐，填写联系邮箱并确认保存，提交后获得订单编号。由人工报价、线下确认收款与履约。不会自动扣款或代登录。无需提交密码、验证码、Session 或 API Key。
-- 自部署者请先按 [订单服务说明](https://github.com/helloasv/FrameAI/tree/main/booking) 升级数据库与价格接口，再切换前端。保留原订单及下单时的价格。
+- 网页和 Windows 使用相同商品、实时价格和订单服务。支持会员月套餐、Codex 250 点加购以及可选的安装和配置指导。共享链接可以直达所选商品。
+- 在确认页核对单价和规格，填写联系邮箱并同意保存订单信息。提交后可复制订单编号。**回执代表订单已登记，仍未付款。** 收款和履约均由人工联系确认。请勿提交密码、验证码、登录会话或 API 密钥。
+- 价格变更会阻止按过期价格下单。网络中断时请保留原页面重试。管理员可按商品改价或单独恢复询价。
+- 新增[本地结账冒烟测试](https://github.com/helloasv/FrameAI/blob/main/booking/SANDBOX.md)。合成付款、余额与履约只在测试中运行，生产环境没有接入支付或自动充值通道。
 
-## Windows 下载
+## 下载与验证
 
-选择 `FrameAI-CC-4.0.62-win-x64.zip`，按本页的 `SHA256SUMS.txt` 校验后解压并打开 `FrameAI.exe`。需 WebView2，未签名，无自动更新。与之前公测共用 FrameAI 本地目录，文件版本仍为 4.0.62，请按发布标签和校验值识别版本。
+选择 `FrameAI-CC-4.0.62-win-x64.zip`，用同页的 `SHA256SUMS.txt` 核对，解压后打开 `FrameAI.exe`。依赖 WebView2，无代码签名和自动更新。文件版本沿用 4.0.62，下载时请核对发布标签和校验值。与之前公测共用 FrameAI 本地目录，请不要同时运行多个管理器。
 
-本次使用命令行和隔离夹具验证。未进行真实授权、实时额度或运行中 Windows 客户端切换验收。源代码与上游版权说明按 MIT 许可分发。
+本版通过命令行构建、组件与订单接口测试。尚未实机验收 WebView2 视觉表现、真实登录与额度，或运行中的 Windows 客户端身份切换。开源许可为 MIT。

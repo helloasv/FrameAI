@@ -66,11 +66,11 @@ export function TaskSplit() {
     "h-9 min-w-0 flex-1 rounded-control border border-border-strong bg-surface px-2.5 text-body text-fg-1 focus:outline-none focus:ring-2 focus:ring-[#4854de]/20";
 
   return (
-    <details className="group rounded-panel border border-border bg-surface">
+    <details className="frame-task-split group rounded-panel border border-border bg-surface">
       <summary className="flex cursor-pointer list-none flex-wrap items-center gap-2 px-4 py-3 text-body text-fg-1 [&::-webkit-details-marker]:hidden">
         <ListChecks aria-hidden className="h-4 w-4 text-fg-3" />
         <span className="font-medium">任务分工</span>
-        <span className="ml-auto flex items-center gap-2 text-caption text-fg-2">
+        <span className="frame-task-route ml-auto flex items-center gap-2 text-caption text-fg-2">
           {tools.planner}
           <ArrowRight aria-hidden className="h-3 w-3" />
           {tools.executor}

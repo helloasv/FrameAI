@@ -295,8 +295,8 @@ export function AuthCenterPanel({
     );
     const hasFlow = cards.some((card) => summaries[card.target]?.busy);
     return (
-      <div ref={rootRef} className="flex min-w-0 flex-col gap-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
+      <div ref={rootRef} className="frame-accounts flex min-w-0 flex-col gap-4">
+        <div className="frame-accounts-heading flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <h2 className="m-0 text-lg font-semibold text-fg-1">我的账号</h2>
             <span className="rounded-full bg-subtle px-2 py-0.5 text-caption tabular-nums text-fg-2">
@@ -307,7 +307,7 @@ export function AuthCenterPanel({
             <DropdownMenuTrigger asChild>
               <Button
                 disabled={cards.length === 0}
-                className="gap-1.5 bg-[#4854de] text-white hover:bg-[#3f49c8]"
+                className="frame-primary gap-1.5 bg-[#4854de] text-white hover:bg-[#3f49c8]"
                 size="compact"
               >
                 <Plus className="h-4 w-4" />
@@ -350,7 +350,7 @@ export function AuthCenterPanel({
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="frame-account-filters flex flex-wrap items-center gap-2.5">
           <div className="relative min-w-48 flex-1">
             <Search
               aria-hidden
@@ -391,7 +391,7 @@ export function AuthCenterPanel({
           (platform === "all" || !!accountQuery.trim()) && (
             <div
               role="status"
-              className="flex flex-col items-center gap-2 rounded-panel border border-dashed border-border bg-surface px-5 py-10 text-center"
+              className="frame-account-empty flex flex-col items-center gap-2 rounded-panel border border-dashed border-border bg-surface px-5 py-10 text-center"
             >
               <UsersRound
                 aria-hidden

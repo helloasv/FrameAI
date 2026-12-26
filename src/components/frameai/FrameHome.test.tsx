@@ -76,7 +76,7 @@ it("keeps a single account surface and never reads the catalog just for signing 
 it("submits only the chosen product, explicit contact and consent, never a managed login", async () => {
   const view = render(<FrameHome tab="store" onTabChange={vi.fn()} />);
   const launch = await screen.findByRole("button", {
-    name: "ChatGPT Plus · 询价",
+    name: /^ChatGPT Plus · 1 个月 .*询价$/,
   });
   expect(mock.invoke.mock.calls).toEqual([["frame_shop_catalog"]]);
   fireEvent.click(launch);
@@ -105,5 +105,47 @@ it("submits only the chosen product, explicit contact and consent, never a manag
       },
     },
   ]);
+  expect(mock.visit).not.toHaveBeenCalled();
+});
+
+it("submits the displayed price through the desktop bridge and keeps the receipt unpaid", async () => {
+  mock.invoke
+    .mockResolvedValueOnce({
+      status: 200,
+      body: { items: [...titles.keys()].map((id) => ({ id, price: 123 })) },
+    })
+    .mockResolvedValueOnce({
+      status: 201,
+      body: {
+        orderId: "50000000-1111-4123-8abc-000000000001",
+        status: "pending",
+        price: 123,
+      },
+    });
+  const view = render(<FrameHome tab="store" onTabChange={vi.fn()} />);
+  fireEvent.click(
+    await screen.findByRole("button", { name: /^ChatGPT Go .*¥123 · 购买$/ }),
+  );
+  const dialog = screen.getByRole("dialog");
+  expect(dialog).toHaveTextContent("¥123");
+  fireEvent.change(screen.getByRole("textbox"), {
+    target: { value: "guest@example.invalid" },
+  });
+  fireEvent.click(screen.getByRole("checkbox"));
+  fireEvent.submit(view.container.querySelector("form")!);
+  expect(await screen.findByText("待人工确认 · 未付款")).toBeVisible();
+  expect(mock.invoke.mock.calls[1]).toEqual([
+    "frame_shop_request",
+    {
+      order: {
+        service: "chatgpt-go",
+        expectedPrice: 123,
+        email: "guest@example.invalid",
+        consent: true,
+        requestId: expect.any(String),
+      },
+    },
+  ]);
+  expect(mock.invoke).toHaveBeenCalledTimes(2);
   expect(mock.visit).not.toHaveBeenCalled();
 });
