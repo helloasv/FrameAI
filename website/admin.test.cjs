@@ -1433,6 +1433,72 @@ test("admin takeover includes current revision and expected operator, no new ext
 
 
 const paidDeskJob = (extra = {}) => operatorJob({ stage: "paid", operator: null, execution: undefined, ...extra });
+const readyWithHandoff = (extra = {}) => operatorJob({
+  execution: { state: "ready", revision: 1, channel: "", receipt: "" },
+  handoffRequired: true,
+  handoff: { email: "recipient@example.invalid", emailHint: "r***@example.invalid",
+    same: false, revision: 1, subscription: "inactive", submittedAt: 1800000000 },
+  ...extra
+});
+
+test("paid contact alone cannot start work; a revised target resets the staff check and notifies once", async t => {
+  const f = await fixture(t,{queue:[readyWithHandoff({handoff:undefined,accountTarget:"same"})]});
+  await f.click("#notifications");
+  assert.match(f.get("#ops-ticket").textContent,/等待顾客提交办理账号/);
+  assert.equal(f.get('[data-op="prepare"]'),null);
+  const job = readyWithHandoff();
+  f.state.queue = [job];
+  await f.poll();
+  await f.poll();
+  assert.equal(f.notifications.length,1);
+  assert.match(f.get(".ops-facts").textContent,/recipient@example.invalid/);
+  assert.match(f.get(".ops-facts").textContent,/仅供联系/);
+  await f.click("#ops-verified");
+  assert.equal(f.get('[data-op="prepare"]').disabled,false);
+  f.state.queue = [{...job, execution:{...job.execution,revision:2},
+    handoff:{...job.handoff,email:"corrected@example.invalid",emailHint:"c***@example.invalid",revision:2,subscription:"active"}}];
+  await f.poll();
+  assert.equal(f.notifications.length,2);
+  assert.doesNotMatch(JSON.stringify(f.notifications),/@|11111111/);
+  assert.equal(f.get("#ops-verified").checked,false);
+  assert.equal(f.get('[data-op="prepare"]').disabled,true);
+  assert.equal(f.get('#ops-channel [value="partner"]'),null);
+  assert.match(f.get(".ops-facts").textContent,/corrected@example.invalid/);
+  assert.doesNotMatch(f.get("#ops-ticket").textContent,/recipient@/);
+  assert.equal(f.calls.some(c=>c.url.endsWith("/manage")),false);
+});
+
+test("guide labels unlisted products and the only links are isolated documentation", async t => {
+  const job = readyWithHandoff({service:"claude-ultra"});
+  const f = await fixture(t,{queue:[job]});
+  assert.match(f.get("#ops-ticket").textContent,/Ultra 不自动对应 Max/);
+  assert.equal(f.get("#ops-guide .current").dataset.product,"claude");
+  assert.equal(f.doc.querySelectorAll("#ops-guide article").length,6);
+  for (const key of ["grok","hermes","opencode"])
+    assert.match(f.get('#ops-guide [data-product="'+key+'"]').textContent,/未上架/);
+  for(const link of f.doc.querySelectorAll("#ops-guide a")) {
+    assert.match(link.href,/^https:\/\//);
+    assert.doesNotMatch(link.href,/\?|@|11111111|example.invalid/);
+    assert.equal(link.rel,"noopener noreferrer");
+  }
+});
+
+test("handoff work summary masks target, delivery requires fresh membership evidence", async t => {
+  const job = readyWithHandoff({execution:{state:"started",revision:2,channel:"partner"}});
+  const f = await fixture(t,{queue:[job]});
+  const packet=f.get(".ops-handoff").textContent;
+  assert.match(packet,/r\*\*\*@example.invalid/);
+  assert.doesNotMatch(packet,/recipient@|customer@/);
+  f.state.queue = [{...job,execution:{...job.execution,state:"submitted",receipt:"CHANNEL123",revision:3}}];
+  await f.poll();
+  assert.equal(f.get('[data-op="done"]').disabled,true);
+  await f.click("#ops-entitlement");
+  await f.click('[data-op="done"]');
+  await f.click("#confirm-yes");
+  assert.deepEqual(f.calls.find(c=>c.url.endsWith("/manage")).body,
+    {action:"done",orderId:job.orderId,revision:3,verified:true});
+});
+
 const excludedDeskJobs = () => [
   paidDeskJob({ orderId: "review-case", paymentState: "review", stage: "awaiting_payment" }),
   paidDeskJob({ orderId: "waiting-case", paymentState: "waiting", stage: "awaiting_payment" }),

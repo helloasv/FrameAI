@@ -29,7 +29,7 @@ DESKTOP_SERVICE_IDS = SERVICE_IDS
 SERVICE_IDS = (*DESKTOP_SERVICE_IDS, "registration-help")
 GUIDANCE_IDS = {"install", "setup", "registration-help"}
 SERVICES = {service: (service, {"install": 29, "setup": 59, "registration-help": 10}.get(service)) for service in SERVICE_IDS}
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 MEMBERSHIPS = set(SERVICE_IDS) - GUIDANCE_IDS - {"codex-credits"}
 CHATGPT_MEMBERSHIPS = {"chatgpt-plus", "chatgpt-pro-100", "chatgpt-pro-200", "chatgpt-pro-500", "chatgpt-go"}
 REGIONS = ("US", "PH", "CL", "JP", "EG", "DE", "MX", "SE")
@@ -338,6 +338,13 @@ class Store:
                         '',NULL,'unknown',o.updated_at
                     FROM fulfillments f JOIN orders o USING(order_id) JOIN order_progress p USING(order_id)
                     WHERE f.claimed_at IS NOT NULL AND p.stage IN ('processing','done')""")
+            if version < 11:
+                db.execute("""CREATE TABLE order_handoff (
+                    order_id TEXT PRIMARY KEY REFERENCES orders(order_id) ON DELETE CASCADE,
+                    email TEXT NOT NULL, same INTEGER NOT NULL CHECK(same IN (0,1)),
+                    subscription TEXT NOT NULL CHECK(subscription IN ('inactive','active','unknown')),
+                    revision INTEGER NOT NULL CHECK(typeof(revision)='integer' AND revision>=1),
+                    submitted_at INTEGER NOT NULL)""")
             if [tuple(row) for row in db.execute("PRAGMA integrity_check")] != [("ok",)]:
                 raise sqlite3.IntegrityError("database integrity check failed")
             if db.execute("PRAGMA foreign_key_check").fetchone() is not None:
@@ -1048,6 +1055,81 @@ class Store:
             result["targetHint"] = local[:1] + "***@" + domain
         return result
 
+    @staticmethod
+    def _handoff_required(db, row):
+        return (row["service"] in MEMBERSHIPS and row["stage"] in ("paid", "processing", "done")
+                and row["_payment_state"] == "paid"
+                and db.execute("""SELECT 1 FROM fulfillments f JOIN portal_order_owners x USING(order_id)
+                    WHERE f.order_id=? AND f.claimed_at IS NOT NULL""", (row["order_id"],)).fetchone() is not None)
+
+    @staticmethod
+    def _email_hint(email):
+        local, domain = email.split("@", 1)
+        return local[:1] + "***@" + domain
+
+    def _handoff_fields(self, db, row, *, customer=False, viewer=None):
+        if not self._handoff_required(db, row):
+            return {}
+        order_id = row["order_id"]
+        execution = self._execution_fields(db, order_id)["execution"]
+        result = {"handoffRequired": True}
+        if customer:
+            result.update(handoffEditable=row["stage"] in ("paid", "processing") and execution["state"] == "ready",
+                          targetHint=self._email_hint(row["email"]),
+                          deliveryState="done" if row["stage"] == "done" else "waiting" if row["stage"] == "paid" else execution["state"])
+        handoff = db.execute("SELECT * FROM order_handoff WHERE order_id=?", (order_id,)).fetchone()
+        if handoff:
+            result["handoff"] = {"emailHint": self._email_hint(handoff["email"]),
+                "subscription": handoff["subscription"], "revision": handoff["revision"],
+                "submittedAt": handoff["submitted_at"], "same": bool(handoff["same"])}
+            operator = self._operator_fields(db, order_id, row["stage"])["operator"]
+            if not customer and viewer and row["stage"] == "processing" and operator and operator.lower() == viewer.lower():
+                result["handoff"]["email"] = handoff["email"]
+        return result
+
+    def handoff(self, value, owner):
+        fields(value, ("orderId", "action", "targetEmail", "subscription", "confirmed", "revision"))
+        if (value["action"] != "handoff" or value["confirmed"] is not True
+                or type(value["revision"]) is not int or value["revision"] < 0
+                or not isinstance(value["subscription"], str) or value["subscription"] not in ("inactive", "active", "unknown")):
+            raise PortalError(400, "invalid_handoff")
+        email = value["targetEmail"]
+        if email != "same":
+            try:
+                validate_email(email)
+            except InvalidBooking:
+                raise PortalError(400, "invalid_handoff") from None
+        if not isinstance(value["orderId"], str):
+            raise OrderNotFound()
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = self._order(db, value["orderId"])
+            binding = db.execute("SELECT user_id FROM portal_order_owners WHERE order_id=?", (row["order_id"],)).fetchone()
+            if not binding or binding[0] != owner:
+                raise OrderNotFound()
+            if (not self._handoff_required(db, row) or row["stage"] not in ("paid", "processing")
+                    or self._execution_fields(db, row["order_id"])["execution"]["state"] != "ready"):
+                raise PortalError(409, "handoff_locked")
+            same = email == "same"
+            email = row["email"] if same else email
+            previous = db.execute("SELECT * FROM order_handoff WHERE order_id=?", (row["order_id"],)).fetchone()
+            identical = previous and (previous["email"], previous["same"], previous["subscription"]) == (email, int(same), value["subscription"])
+            revision = previous["revision"] if previous else 0
+            # A retry may carry the revision immediately before its successful write.
+            if value["revision"] != revision and not (identical and value["revision"] == revision - 1):
+                raise PortalError(409, "stale_order")
+            if not identical:
+                now = int(time.time())
+                db.execute("""INSERT INTO order_handoff VALUES (?,?,?,?,?,?)
+                    ON CONFLICT(order_id) DO UPDATE SET email=excluded.email,same=excluded.same,
+                    subscription=excluded.subscription,revision=excluded.revision,submitted_at=excluded.submitted_at""",
+                    (row["order_id"], email, int(same), value["subscription"], revision + 1, now))
+                if row["stage"] == "processing":
+                    db.execute("""INSERT INTO order_execution VALUES (?,1,'ready','',NULL,'',?)
+                        ON CONFLICT(order_id) DO UPDATE SET revision=revision+1,updated_at=excluded.updated_at""", (row["order_id"], now))
+                self.audit(db, "owner", "handoff", row["order_id"])
+        return self.progress({"orderId": value["orderId"], "action": "read"}, owner)
+
     def progress(self, value, owner=None):
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -1057,7 +1139,7 @@ class Store:
                     or (owner is None and row["email"] != value["email"])):
                 raise OrderNotFound()
             if value["action"] in ("target_same", "target_contact"):
-                if owner is None:
+                if owner is None or self._handoff_required(db, row):
                     raise Conflict()
                 choice = value["action"].removeprefix("target_")
                 previous = self._target_choices(db, row["order_id"]).get(row["order_id"])
@@ -1097,7 +1179,9 @@ class Store:
             if owner is not None:
                 result.update(payment)
                 result.update(self._fulfillment_fields(db, row["order_id"], include_code=True))
-                result.update(self._target_fields(db, row))
+                if not self._handoff_required(db, row):
+                    result.update(self._target_fields(db, row))
+                result.update(self._handoff_fields(db, row, customer=True))
             return result
 
     @staticmethod
@@ -1221,6 +1305,14 @@ class Store:
                 if (stage != "processing" or not self._execution_fields(db, order_id)
                         or (self._payment_fields(db, order_id).get("paymentState") not in (None, "paid"))):
                     raise PortalError(409, "execution_conflict")
+                if action == "prepare" and self._handoff_required(db, row):
+                    handoff = db.execute("SELECT subscription FROM order_handoff WHERE order_id=?", (order_id,)).fetchone()
+                    if not handoff:
+                        raise PortalError(409, "handoff_required")
+                    if row["service"].startswith("chatgpt-") and channel == "partner" and handoff["subscription"] != "inactive":
+                        raise PortalError(409, "subscription_conflict")
+                if action == "done" and db.execute("SELECT 1 FROM order_handoff WHERE order_id=?", (order_id,)).fetchone() and verified is not True:
+                    raise PortalError(400, "verification_required")
                 self._execute(db, order_id, action, revision, channel, verified, receipt, reason)
             if action in ("paylink", "paid", "reopen") and row["price"] != amount:
                 raise ValueError("price mismatch")
@@ -1403,7 +1495,7 @@ class Store:
             with self.connection() as db:
                 db.execute("DELETE FROM portal_sessions WHERE digest=?", (token_digest(token),))
 
-    def portal_orders(self, user_id=None, *, admin=False):
+    def portal_orders(self, user_id=None, *, admin=False, viewer=None):
         with self.connection() as db:
             selection = "JOIN portal_order_owners x USING(order_id) WHERE x.user_id=? AND" if user_id is not None else "WHERE"
             params = (user_id, int(time.time()) - RETENTION_SECONDS) if user_id is not None else (int(time.time()) - RETENTION_SECONDS,)
@@ -1435,6 +1527,7 @@ class Store:
                     snapshot = db.execute("SELECT data FROM order_profit_snapshots WHERE order_id=?", (item["orderId"],)).fetchone()
                     if snapshot:
                         item["profit"] = self._profit(snapshot[0])
+                item.update(self._handoff_fields(db, self._order(db, item["orderId"]), customer=user_id is not None, viewer=viewer))
                 items.append(item)
         return items
 
@@ -1772,12 +1865,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             store.resolve_consultation(value["id"], user["username"])
             return self.send_json(200, {"ok": True})
         if route == "status":
+            if value.get("action") == "handoff":
+                return self.send_buyer_json(200, store.handoff(value, user["user_id"]))
             fields(value, ("orderId", "action"))
             progress = validate_progress(json.dumps(dict(value, email=user["email"])).encode("utf-8"), portal=True)
             return self.send_buyer_json(200, store.progress(progress, user["user_id"]))
         if route == "queue":
             fields(value, ())
-            return self.send_json(200, {"items": store.portal_orders(admin=user["role"] == "admin"), "contact": store.contact(), "consultations": store.consultations()})
+            return self.send_json(200, {"items": store.portal_orders(admin=user["role"] == "admin", viewer=user["username"]), "contact": store.contact(), "consultations": store.consultations()})
         if route == "invite":
             fields(value, ())
             return self.send_json(200, store.invite("staff", user["username"]))
@@ -1819,6 +1914,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 # The store enforces a revision for membership execution.
                 if action in ("done", "takeover") and "revision" in value:
                     allowed.add("revision")
+                if action == "done" and "verified" in value:
+                    allowed.add("verified")
             if set(value) != allowed:
                 raise PortalError(400, "invalid_fields")
             if action == "recheck":

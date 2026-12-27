@@ -129,8 +129,9 @@ class AccountTargetTests(StoreFixture, unittest.TestCase):
         self.assert_rejected(order_id)
         with self.store.connection() as db:
             db.execute("UPDATE payment_intents SET state='paid' WHERE order_id=?", (order_id,))
-        self.assertTrue(self.read(order_id)['targetAvailable'])
-        self.read(order_id, 'target_same')
+        self.assertTrue(self.read(order_id)['handoffRequired'])
+        with self.assertRaises(booking.Conflict):
+            self.read(order_id, 'target_same')
         with self.store.connection() as db:
             db.execute('UPDATE orders SET created_at=? WHERE order_id=?', (int(time.time()) - booking.RETENTION_SECONDS, order_id))
         with self.assertRaises(booking.OrderNotFound):

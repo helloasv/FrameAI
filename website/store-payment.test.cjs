@@ -56,6 +56,10 @@ async function fixture(t, mode = "alipay", extra = {}, offer = { fee: 6, minutes
   win.fetch = async (url, options) => {
     calls.push({ url, options, timeouts: [...timers.values()].map(({ ms }) => ms), headers: options.headers, body: options.body && JSON.parse(options.body) });
     if (state.fail && url.endsWith("/status")) throw Error("offline");
+    if (url.endsWith("/status") && state.statusHandler) {
+      const result = await state.statusHandler(JSON.parse(options.body));
+      if (result) return result;
+    }
     let body;
     if (url === "/api/catalog")
       body = {
@@ -136,6 +140,120 @@ test("paid owners choose only an account reference, with no login data or open i
     assert.equal(f.doc.querySelector(".target-choices"), null);
     assert.match(f.text(), target === "same" ? /已选择下单邮箱/ : /已选择其他账号/);
   }
+});
+
+const handoffStatus = {
+  stage: "paid", paymentState: "paid", paymentUrl: null,
+  fulfillment: { autoSubmit: true, claimState: "claimed", claimedAt: 1800000000, minutes: 30, region: "US", purpose: "open" },
+  handoffRequired: true, handoffEditable: true, targetHint: "b***@example.invalid", deliveryState: "waiting",
+};
+async function handoffSubmit(f) {
+  f.doc.querySelector("#handoff-form").dispatchEvent(new f.win.Event("submit", { bubbles: true, cancelable: true }));
+  await tick(); await tick();
+}
+function handoffChange(f, node) {
+  node.dispatchEvent(new f.win.Event("change", { bubbles: true }));
+}
+test("paid handoff requires explicit authorization and sends same-email confirmation without credentials", async t => {
+  const f = await fixture(t, "alipay", handoffStatus);
+  await f.click("[data-order]");
+  const form = f.doc.querySelector("#handoff-form");
+  assert.equal(form.elements.targetChoice.value, "same");
+  assert.equal(form.elements.confirmed.checked, false);
+  assert.equal(form.elements.targetEmail.disabled, true);
+  assert.match(form.textContent, /Session、密码或验证码/);
+  assert.match(form.textContent, /本人或已获授权/);
+  await handoffSubmit(f);
+  assert.equal(f.calls.filter(c => c.body?.action === "handoff").length, 0);
+  form.elements.subscription.value = "inactive";
+  form.elements.confirmed.checked = true;
+  f.state.statusHandler = body => {
+    if (body.action === "handoff") f.state.status = { ...f.state.status, handoff: { same: true, emailHint: "b***@example.invalid", subscription: "inactive", revision: 1, submittedAt: 1800000000 } };
+  };
+  await handoffSubmit(f);
+  assert.deepEqual(f.calls.find(c => c.body?.action === "handoff").body, { orderId: id, action: "handoff", targetEmail: "same", subscription: "inactive", confirmed: true, revision: 0 });
+  assert.equal(f.doc.querySelector("#handoff-form").elements.confirmed.checked, false);
+  assert.match(f.text(),/办理资料已提交/);
+  assert.equal(f.doc.querySelector(".handoff-edit").open,false);
+});
+test("different account draft survives changed polling status, clears after save and on navigation", async t => {
+  const f = await fixture(t, "alipay", handoffStatus);
+  await f.click("[data-order]");
+  let form = f.doc.querySelector("#handoff-form");
+  form.querySelector('[value="different"]').checked = true;
+  handoffChange(f, form.querySelector('[value="different"]'));
+  form.elements.targetEmail.value = "actual@example.invalid";
+  form.elements.subscription.value = "active";
+  form.elements.confirmed.checked = true;
+  form.elements.targetEmail.dispatchEvent(new f.win.Event("input", { bubbles: true }));
+  f.state.status = { ...f.state.status, deliveryState: "ready" };
+  const polling = [...f.timers.values()].find(timer => timer.ms === 10000);
+  polling.fn(); await tick(); await tick();
+  form = f.doc.querySelector("#handoff-form");
+  assert.equal(form.elements.targetEmail.value, "actual@example.invalid");
+  assert.equal(form.elements.subscription.value, "active");
+  assert.equal(form.elements.confirmed.checked, true);
+  assert.match(f.text(), /客服已接单/);
+  f.state.statusHandler = body => {
+    if (body.action === "handoff") f.state.status = { ...f.state.status, handoff: { same: false, emailHint: "a***@example.invalid", subscription: "active", revision: 1, submittedAt: 1800000000 } };
+  };
+  await handoffSubmit(f);
+  assert.equal(f.calls.find(c => c.body?.action === "handoff").body.targetEmail, "actual@example.invalid");
+  assert.equal(f.doc.querySelector("#handoff-form").elements.targetEmail.value, "");
+  await f.click('[data-go="orders"]');
+  await f.click("[data-order]");
+  assert.equal(f.doc.querySelector("#handoff-form").elements.targetEmail.value, "");
+  assert.doesNotMatch(f.win.location.href, /actual|@/);
+});
+test("legacy locked tickets show existing progress without requesting a new handoff", async t => {
+  for (const deliveryState of ["started", "submitted", "hold"]) {
+    const f = await fixture(t, "alipay", { ...handoffStatus, stage: "processing", deliveryState, handoffEditable: false });
+    await f.click("[data-order]");
+    assert.equal(f.doc.querySelector("#handoff-form"), null);
+    assert.doesNotMatch(f.text(), /待确认账号|请在下方确认/);
+    assert.match(f.text(), /正在办理|已登记受理|办理暂停/);
+  }
+});
+test("handoff locks show read-only progress, hold support and completed verification", async t => {
+  for (const deliveryState of ["started", "submitted", "hold", "done"]) {
+    const f = await fixture(t, "alipay", { ...handoffStatus, stage: deliveryState === "done" ? "done" : "processing", deliveryState, handoffEditable: false, handoff: { same: false, emailHint: "a***@example.invalid", subscription: "unknown", revision: 3, submittedAt: 1800000000 } });
+    await f.click("[data-order]");
+    assert.equal(f.doc.querySelector("#handoff-form"), null);
+    assert.match(f.text(), /a\*\*\*@example.invalid/);
+    assert.match(f.text(), /已锁定/);
+    assert.ok(f.doc.querySelector('[data-go="support"]'));
+    if (deliveryState === "hold") assert.match(f.text(), /办理暂停/);
+    if (deliveryState === "done") assert.match(f.text(), /核对套餐与有效期/);
+  }
+});
+test("stale handoff revision rereads and discards draft; late submit cannot replace navigation", async t => {
+  const f = await fixture(t, "alipay", { ...handoffStatus, handoff: { same: true, emailHint: "b***@example.invalid", subscription: "inactive", revision: 2, submittedAt: 1800000000 } });
+  await f.click("[data-order]");
+  f.doc.querySelector("#handoff-form").elements.confirmed.checked = true;
+  f.state.statusHandler = body => {
+    if (body.action === "handoff") {
+      assert.equal(body.revision, 2);
+      f.state.status = { ...f.state.status, handoffEditable: false, deliveryState: "started" };
+      return { ok: false, status: 409, json: async () => ({ error: "stale_order" }) };
+    }
+  };
+  await handoffSubmit(f);
+  assert.equal(f.doc.querySelector("#handoff-form"), null);
+  assert.match(f.text(), /正在办理/);
+  const g = await fixture(t, "alipay", handoffStatus);
+  await g.click("[data-order]");
+  const form = g.doc.querySelector("#handoff-form");
+  form.elements.subscription.value = "unknown";
+  form.elements.confirmed.checked = true;
+  let release;
+  g.state.statusHandler = body => body.action === "handoff" ? new Promise(resolve => { release = resolve; }) : undefined;
+  await handoffSubmit(g);
+  g.win.history.replaceState(null, "", "/#catalog");
+  g.win.dispatchEvent(new g.win.PopStateEvent("popstate"));
+  await tick();
+  release(); await tick(); await tick();
+  assert.equal(g.doc.querySelector("#handoff-form"), null);
+  assert.ok(g.doc.querySelector("[data-item]"));
 });
 
 test("automatic checkout copy and waiting QR avoid manual reporting and poll in five seconds", async (t) => {

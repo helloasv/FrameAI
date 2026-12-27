@@ -1,4 +1,4 @@
-# FrameAI orders · v10
+# FrameAI orders · v11
 
 For an authenticated account without a saved contact address, the purchase endpoint accepts `contactEmail` with the usual order consent. The initial address and order commit together. Checkout cannot overwrite an existing address. Replaying the original request with the same address and request ID returns the original receipt. Login, ownership and legacy lookup rules are unchanged.
 
@@ -6,11 +6,15 @@ Python 3.10+ with local SQLite, bound to 127.0.0.1:18761 behind Nginx. Customers
 
 ## Website accounts and workbench
 
-The v10 recharge desk only lists gateway-confirmed memberships with a completed handoff. Claiming an order checks its stage and requires any associated payment intent to be paid. Unresolved payments and legacy manual orders stay in Orders and Support. A verified membership can be claimed with `confirmed` after customer submission or automatic handoff. Only the assigned operator can advance that order. `prepare` records the manual eligibility check, including buyer authorization and region, and locks the work order. Only an authorized person can perform the actual recharge outside FrameAI. The staff queue's `execution` field carries the revision, state, channel, receipt, reason and last update. Customer responses omit these fields.
+The v11 recharge desk only lists gateway-confirmed memberships with a completed handoff. Claiming an order checks its stage and requires any associated payment intent to be paid. Unresolved payments and legacy manual orders stay in Orders and Support. A verified membership can be claimed with `confirmed` after customer submission or automatic handoff. Only the assigned operator can advance that order. `prepare` records the manual eligibility check, including buyer authorization and region, and locks the work order. Only an authorized person can perform the actual recharge outside FrameAI. The staff queue's `execution` field carries the revision, state, channel, receipt, reason and last update. Customer responses omit these fields.
 
 Every membership execution action on `/api/portal/manage` requires the current integer `revision`. Use `prepare` with `verified=true` and `channel=manual` or `partner`, then `submitted` with a non-secret business reference in `receipt`. A reference must be unique among retained orders. Use `hold` with `reason` set to `unknown`, `balance`, `rejected`, `account` or `region`. A held order can only move back to verification by confirming the original accepted transaction with `submitted`. Confirm real delivery with `done` after a recorded acceptance. An administrator can use `takeover` with `expectedOperator` (null if unassigned) and the current revision. A customer choice during preflight invalidates the operator's open confirmation. Concurrent or stale requests fail without overwriting the new state.
 
-After settlement and submission, the authenticated order owner can choose `target_same` or `target_contact` on `/api/portal/status` before any recorded channel operation. The first choice is final and exact repeats are harmless. Only the selection is recorded. Choosing contact raises the support flag. This is a statement of intent and gives staff no access to customer accounts.
+For legacy manual orders, the authenticated order owner can choose `target_same` or `target_contact` on `/api/portal/status` before any recorded channel operation. The first choice is final and exact repeats are harmless. Only the selection is recorded. Choosing contact raises the support flag. This is a statement of intent and gives staff no access to customer accounts.
+
+For a settled automatic membership order bound to a website owner, the status response includes `handoffRequired`, `handoffEditable` and `deliveryState`. On the original order page, the customer confirms the target account, current subscription and the order specifications. POST to `/api/portal/status` with exactly `orderId`, `action: "handoff"`, `targetEmail` (the literal `same` for the order email or an email address), `subscription` (`inactive`, `active`, `unknown`), `confirmed: true` and integer `revision` (zero initially, then the current handoff revision). The plan, purpose and region come only from the paid order. The customer can correct the details until the operator locks the job. A changed handoff invalidates a pending operator check. Only the assigned processing operator sees the full target email in the staff response. Customer summaries and other staff see a masked target. The original contact email is still a separate contact field.
+
+A claim may precede a customer submission. Preparation requires a handoff and a staff eligibility check. The ChatGPT partner path is unavailable for an active or unknown subscription. For orders with a handoff, `done` requires an existing acceptance reference, the current execution revision and `verified: true` after independent confirmation of the benefit. Receipt entry alone cannot complete an order. Never collect account login material. Customer confirmation and the operator's check do not create a provider authorization.
 
 Only the staff queue includes `operator` and `workState` for processing and completed orders. Neither internal notes nor operator identity are sent to the customer. A channel submission or exception keeps the customer order in processing. Channel actions do not purchase, sign in, forward customer information or call an external API.
 
@@ -109,7 +113,7 @@ Default `FRAMEAI_DB=/var/lib/frameai-booking/orders.sqlite3` is set explicitly i
 both service units. The database is mode 0600 in a mode 0700 directory; SQLite
 journals inherit umask 0077. Do not set the database to a shared directory: the
 application enforces mode 0700 on its direct parent. Code is root-owned and the
-service user cannot edit it. Schema creation and the v10 migration run automatically at startup. Review the
+service user cannot edit it. Schema creation and the v11 migration run automatically at startup. Review the
 migration and rollback section before upgrading a database with retained orders. Keep SQLite files off NFS/network shares.
 
 Merge `nginx.example.conf` into the existing Nginx configuration: zone directives
@@ -168,7 +172,13 @@ Keep the existing v4 tables and data, add payment_intents with one row per autom
 From the complete project root, run `python -m unittest discover -s booking -p "test_*.py"` under the appropriate test identity and `node website/checkout.integration.cjs`. The latter exercises fifteen product flows with a temporary database, loopback HTTP and intercepted payment navigation. [Sandbox notes](SANDBOX.md) cover the separate synthetic balances. No test confirms actual payment or fulfilment.
 
 
-### v9 to v10 · operator desk
+### v10 to v11 · customer handoff
+
+Pause writes and the pruning timer, take a private, consistent SQLite backup and stage the matching backend and static assets. Upgrade as the service identity. The only new table is `order_handoff`, which is deleted with the order. No target is inferred from a contact address. Verify version 11, 19 application tables, foreign keys, integrity, retained indexes and triggers. Compare the prior 18 tables in both directions against the backup. Check an existing in-flight order and a completed order, and test an unclaimed paid order in an isolated copy. Reopen only with the matching service and website. Once writes resume, use a v11-compatible service and fix forward. Do not revert a live database to the backup.
+
+The loopback test `node website/zpay.integration.cjs` from the repository root uses a synthetic payment service and a separate test-only channel. The latter requires independent simulated approval, matches order, plan, purpose and region, and simulates insufficient funds and lost acknowledgement. Only the explicit fixture grant makes benefits active. Neither the fixture nor the test is a deployable provider adapter.
+
+### v9 to v10 · operator desk (historical)
 
 Stop writes and the pruning timer. Back up the SQLite database outside the website in a private directory and check integrity. Stage matching admin assets and service code. Run the new store constructor as the service user before restoring intake. In one transaction it adds `order_execution` with a cascading order key and a case-insensitive unique reference. Existing in-flight memberships keep their known submission or hold state. Those with unknown external activity move to reconciliation. Completed orders stay completed. No receipt or channel is invented.
 

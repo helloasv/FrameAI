@@ -63,6 +63,7 @@ class Payments(unittest.TestCase):
         with self.store.connection() as db:
             for table in ("fulfillments", "regional_prices", "membership_offers", "payment_intents"):
                 db.execute("DROP TABLE " + table)
+            db.execute('DROP TABLE IF EXISTS order_handoff')
             db.execute('DROP TABLE IF EXISTS order_execution')
             db.execute("PRAGMA user_version=4")
             tables = [row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")]

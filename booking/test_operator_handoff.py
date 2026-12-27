@@ -103,7 +103,7 @@ class OperatorHandoffTests(StoreFixture, unittest.TestCase):
             self.assertNotIn('execution', str(output))
             self.assertNotIn('SYNTHETIC_123', str(output))
         with self.store.connection() as db:
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 10)
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], booking.SCHEMA_VERSION)
 
     def test_validation_reference_uniqueness_and_cli_bypass(self):
         first = self.create_order()
@@ -130,6 +130,7 @@ class OperatorHandoffTests(StoreFixture, unittest.TestCase):
         self.manage(2, order_id, 'confirmed')
         with self.store.connection() as db:
             self.store.audit(db, 'staff001', 'submitted', order_id)
+            db.execute('DROP TABLE IF EXISTS order_handoff')
             db.execute('DROP TABLE order_execution')
             db.execute('PRAGMA user_version=9')
         with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
@@ -149,6 +150,7 @@ class OperatorHandoffTests(StoreFixture, unittest.TestCase):
         order_id = self.create_order()
         self.manage(2, order_id, 'confirmed')
         with self.store.connection() as db:
+            db.execute('DROP TABLE IF EXISTS order_handoff')
             db.execute('DROP TABLE order_execution')
             db.execute('PRAGMA user_version=9')
         booking.Store(self.path)
@@ -184,9 +186,10 @@ class OperatorHandoffTests(StoreFixture, unittest.TestCase):
         self.rejected(2, order_id, 'prepare', 409, 'execution_conflict', revision=0, channel='manual', verified=True)
         with self.store.connection() as db:
             db.execute('UPDATE fulfillments SET claimed_at=1 WHERE order_id=?', (order_id,))
+        self.dispatch(1, 'status', dict(orderId=order_id, action='handoff', targetEmail='same', subscription='inactive', confirmed=True, revision=0))
         self.prepare(order_id)
         self.step(2, order_id, 'submitted', receipt='GATEWAY_123')
-        self.step(2, order_id, 'done')
+        self.step(2, order_id, 'done', verified=True)
         self.assertEqual(self.item(order_id)['paymentState'], 'paid')
 
     def test_claim_requires_effective_gateway_payment_even_with_paid_claimed_stage(self):
@@ -258,6 +261,7 @@ class OperatorHandoffTests(StoreFixture, unittest.TestCase):
     def test_v9_migration_failure_rolls_back_table_and_version(self):
         self.create_order()
         with self.store.connection(foreign_keys=False) as db:
+            db.execute('DROP TABLE IF EXISTS order_handoff')
             db.execute('DROP TABLE order_execution')
             db.execute('PRAGMA user_version=9')
             db.execute("INSERT INTO order_progress(order_id,stage) VALUES ('synthetic-orphan','pending')")
