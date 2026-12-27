@@ -1,0 +1,195 @@
+"""Synthetic ZPAY fixtures only; every payment transport is mocked."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest import mock
+from urllib.parse import parse_qsl, urlencode, urlsplit
+
+from zpay_gateway import ZpayGateway, BOUNDARY, GATEWAY, MAX_BYTES, NOTIFY_URL, TIMEOUT, _https_transport
+
+ORDER = "12345678901234567890123456789012"
+CONFIG = {"environment": "production", "enable_production": True,
+          "pid": "20260000000001", "key": "SyntheticTestSecretOnly1234567890"}
+
+
+def signature(fields):
+    raw = "&".join(f"{k}={fields[k]}" for k in sorted(fields)
+                   if k not in ("sign", "sign_type") and fields[k] != "")
+    return hashlib.md5((raw + CONFIG["key"]).encode()).hexdigest()
+
+
+class ZpayGatewayTests(unittest.TestCase):
+    def setUp(self):
+        self.calls = []
+        self.created = {"code": 1, "qrcode": "https://qr.alipay.com/synthetic_QR123"}
+        self.paid = {"code": 1, "pid": int(CONFIG["pid"]), "type": "alipay",
+                     "out_trade_no": ORDER, "trade_no": "202600000001", "money": "12.34", "status": 1}
+        self.gateway = ZpayGateway(CONFIG, transport=self.transport)
+
+    def transport(self, url, body, *, timeout, max_bytes):
+        self.assertEqual(timeout, TIMEOUT)
+        self.assertEqual(max_bytes, MAX_BYTES)
+        self.calls.append((url, body))
+        if body is None:
+            self.assertEqual(urlsplit(url).netloc, "zpayz.cn")
+            fields = dict(parse_qsl(urlsplit(url).query))
+            self.assertEqual(fields, {"act": "order", "pid": CONFIG["pid"], "key": CONFIG["key"], "out_trade_no": ORDER})
+            return json.dumps(self.paid).encode()
+        self.assertEqual(url, GATEWAY)
+        fields = {}
+        for part in body.split(("--" + BOUNDARY).encode())[1:-1]:
+            header, value = part.decode().split("\r\n\r\n", 1)
+            fields[header.split('name="')[1].split('"')[0]] = value[:-2]
+        self.assertEqual(fields["sign"], signature(fields))
+        self.assertEqual(fields["money"], "12.34")
+        self.assertEqual(fields["notify_url"], NOTIFY_URL)
+        self.assertEqual(fields["type"], "alipay")
+        self.assertEqual(fields["clientip"], "192.0.2.1")
+        return json.dumps(self.created).encode()
+
+    def notify(self, **changes):
+        fields = {"pid": CONFIG["pid"], "type": "alipay", "out_trade_no": ORDER,
+                  "trade_no": "202600000001", "money": "12.34", "trade_status": "TRADE_SUCCESS",
+                  "sign_type": "MD5"}
+        fields.update(changes)
+        fields["sign"] = signature(fields)
+        return urlencode(fields).encode()
+
+    def test_precreate_multipart_and_both_allowlisted_links(self):
+        for field, url in (("qrcode", "https://qr.alipay.com/synthetic_QR123"),
+                           ("payurl", "https://zpayz.cn/pay/alipay/fixture_123/")):
+            self.created = {"code": 1, field: url}
+            self.assertEqual(self.gateway.precreate(ORDER, 1234, "合成商品", "192.0.2.1"), url)
+        self.assertEqual(self.gateway.app_id, CONFIG["pid"])
+        self.assertEqual(self.gateway.seller_id, CONFIG["pid"])
+
+    def test_bad_create_inputs_never_connect(self):
+        for order in ("0" + ORDER[1:], ORDER[:-1], "A" * 32, None):
+            with self.subTest(order=order), self.assertRaises(ValueError):
+                self.gateway.precreate(order, 1234, "fixture", "192.0.2.1")
+        for amount in (True, 0, -1, "1234", 12.34, 10000000001):
+            with self.subTest(amount=amount), self.assertRaises(ValueError):
+                self.gateway.precreate(ORDER, amount, "fixture", "192.0.2.1")
+        for subject in ("", "a\r\nb", "x" * 101, None):
+            with self.assertRaises(ValueError):
+                self.gateway.precreate(ORDER, 1234, subject, "192.0.2.1")
+        for ip in (None, "", "127.0.0.1\r\nX:1", "hostname", "fe80::1%eth0"):
+            with self.assertRaises(ValueError):
+                self.gateway.precreate(ORDER, 1234, "fixture", ip)
+        self.assertFalse(self.calls)
+
+    def test_create_rejects_untrusted_urls_and_mismatches(self):
+        for url in ("http://qr.alipay.com/abcdef", "https://qr.alipay.com.evil/abcdef",
+                    "https://qr.alipay.com/abcdef?x=1", "https://zpayz.cn/pay/a#x",
+                    "https://zpayz.cn/pay/../a", "https://zpayz.cn/qrcode/a.jpg", "https://evil.invalid/pay/a"):
+            self.created = {"code": 1, "qrcode": url}
+            with self.subTest(url=url), self.assertRaises(ValueError):
+                self.gateway.precreate(ORDER, 1234, "fixture", "192.0.2.1")
+        for change in ({"pid": "wrong"}, {"money": "12.35"}, {"out_trade_no": "wrong"}, {"type": "wxpay"}):
+            self.created = dict(code=1, qrcode="https://qr.alipay.com/abcdef", **change)
+            with self.assertRaises(ValueError):
+                self.gateway.precreate(ORDER, 1234, "fixture", "192.0.2.1")
+
+    def test_query_and_notify_share_accepted_result(self):
+        expected = {"out_trade_no": ORDER, "trade_no": "202600000001", "amount_fen": 1234}
+        self.assertEqual(self.gateway.query(ORDER), expected)
+        self.assertEqual(self.gateway.parse_notify(self.notify()), expected)
+        self.assertEqual(len(self.calls), 2)
+
+    def test_notify_requires_matching_tls_query(self):
+        for change in ({"money": "12.35"}, {"trade_no": "other"}, {"pid": "other"},
+                       {"out_trade_no": "22345678901234567890123456789012"}, {"status": 0}, {"type": "wxpay"}):
+            original = self.paid.copy()
+            self.paid.update(change)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.gateway.parse_notify(self.notify())
+            self.paid = original
+
+    def test_notify_invalid_signature_identity_form_and_amount_never_query(self):
+        for raw in (self.notify().replace(b'12.34', b'12.35'), self.notify() + b'&money=12.34',
+                    b'x=%ZZ', b'x=%FF', b'x', b'x' * (MAX_BYTES + 1), b'{}'):
+            with self.subTest(raw=raw[:15]), self.assertRaises(ValueError):
+                self.gateway.parse_notify(raw)
+        for changes in ({"pid": "other"}, {"type": "wxpay"}, {"sign_type": "RSA2"},
+                        {"out_trade_no": "1"}, {"trade_no": ""}):
+            with self.assertRaises(ValueError):
+                self.gateway.parse_notify(self.notify(**changes))
+        for amount in ("0", "-1", "1e2", "1.001", "NaN", "01.00", "100000001.00"):
+            with self.subTest(amount=amount), self.assertRaises(ValueError):
+                self.gateway.parse_notify(self.notify(money=amount))
+        self.assertFalse(self.calls)
+
+    def test_refunds_and_unpaid_never_settle(self):
+        self.assertIsNone(self.gateway.parse_notify(self.notify(trade_status="WAIT_BUYER_PAY")))
+        for field in ("refund_fee", "refund_amount", "refund_status", "gmt_refund", "out_biz_no"):
+            self.assertIsNone(self.gateway.parse_notify(self.notify(**{field: "1"})))
+        self.assertFalse(self.calls)
+        self.paid["status"] = 0
+        self.assertIsNone(self.gateway.query(ORDER))
+        self.paid["status"] = True
+        with self.assertRaises(ValueError):
+            self.gateway.query(ORDER)
+
+    def test_malformed_response_and_secret_exception_are_sanitized(self):
+        for raw in (b'{}', b'{"code":1,"code":1}', b'[]', b'{"code":true}', b'x' * (MAX_BYTES + 1)):
+            self.gateway._transport = lambda *a, **kw: raw
+            with self.assertRaises(ValueError):
+                self.gateway.query(ORDER)
+        def broken(*a, **kw):
+            raise RuntimeError("SECRET=" + CONFIG["key"])
+        self.gateway._transport = broken
+        with self.assertRaises(ValueError) as error:
+            self.gateway.query(ORDER)
+        self.assertNotIn(CONFIG["key"], str(error.exception))
+
+    def test_config_opt_in_and_read_only_file(self):
+        for changes in ({"enable_production": False}, {"environment": "sandbox"}, {"key": "short"},
+                        {"gateway": "https://evil.invalid"}, {"notify_url": "https://evil.invalid"}):
+            with self.assertRaises(ValueError):
+                ZpayGateway(dict(CONFIG, **changes), transport=self.transport)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "zpay.json"
+            raw = json.dumps(CONFIG).encode()
+            path.write_bytes(raw)
+            os.chmod(path, 0o600)
+            self.assertEqual(ZpayGateway.from_file(path, transport=self.transport).mode, "zpay")
+            self.assertEqual(path.read_bytes(), raw)
+            path.write_text('{"pid":"a","pid":"b"}')
+            with self.assertRaises(ValueError):
+                ZpayGateway.from_file(path)
+            if os.name != "nt":
+                path.write_bytes(raw)
+                os.chmod(path, 0o644)
+                with self.assertRaises(ValueError):
+                    ZpayGateway.from_file(path)
+        self.assertFalse(self.calls)
+
+    def test_transport_fixed_origin_redirects_deadline_and_size(self):
+        with mock.patch("zpay_gateway.http.client.HTTPSConnection") as connection:
+            for url, body in (("https://evil.invalid/mapi.php", b'x'),
+                              ("https://zpayz.cn.evil/api.php?act=order", None),
+                              ("https://zpayz.cn/api.php?act=refund", None)):
+                with self.assertRaises(ValueError):
+                    _https_transport(url, body, timeout=4, max_bytes=100)
+            connection.assert_not_called()
+            response = connection.return_value.getresponse.return_value
+            response.status = 302
+            with self.assertRaises(ValueError):
+                _https_transport(GATEWAY, b'x', timeout=4, max_bytes=100)
+            connection.return_value.request.assert_called_once()
+            connection.return_value.close.assert_called_once()
+            response.status = 200
+            with mock.patch("zpay_gateway.time.monotonic", side_effect=[0, 1, 5]):
+                with self.assertRaisesRegex(ValueError, "timed out"):
+                    _https_transport(GATEWAY, b'x', timeout=4, max_bytes=100)
+            response.read1.assert_not_called()
+            response.read1.return_value = b'x' * 101
+            with self.assertRaises(ValueError):
+                _https_transport(GATEWAY, b'x', timeout=4, max_bytes=100)
+
+
+if __name__ == "__main__":
+    unittest.main()

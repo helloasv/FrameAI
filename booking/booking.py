@@ -5,6 +5,7 @@ import contextlib
 import hashlib
 import hmac
 import http.server
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -25,7 +26,10 @@ SERVICE_IDS = (
 )
 GUIDANCE_IDS = {"install", "setup"}
 SERVICES = {service: (service, {"install": 29, "setup": 59}.get(service)) for service in SERVICE_IDS}
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
+MEMBERSHIPS = set(SERVICE_IDS) - GUIDANCE_IDS - {"codex-credits"}
+REGIONS = ("US", "PH", "CL", "JP", "EG", "DE", "MX", "SE")
+PURPOSES = ("open", "upgrade", "renew")
 PAYMENT_RETRY_SECONDS = 60
 PAYMENT_LIFETIME_SECONDS = 900
 PAYMENT_RECONCILE_SECONDS = 86400
@@ -65,6 +69,21 @@ def fields(value, required, optional=()):
 
 def valid_price(value):
     return value is None or (type(value) is int and 1 <= value <= 100000)
+
+
+def checked_terms(value):
+    fee, minutes = value["fee"], value["minutes"]
+    if not (type(fee) is int and 0 <= fee <= 9999 and type(minutes) is int and 1 <= minutes <= 10080):
+        raise PortalError(400, "invalid_offer")
+    return fee, minutes
+
+
+def checked_selection(value):
+    fields(value, ("region", "purpose", "fee", "minutes"))
+    checked_terms(value)
+    if value["purpose"] not in PURPOSES or value["region"] not in ("default", *REGIONS):
+        raise PortalError(400, "invalid_selection")
+    return value
 
 
 def cli_price(value):
@@ -160,9 +179,10 @@ def validate(raw):
 
 class Store:
     def __init__(self, path, gateway=None):
-        if gateway is not None and gateway.mode != "alipay":
+        if gateway is not None and gateway.mode not in ("alipay", "zpay"):
             raise ValueError("unsupported gateway")
         self.gateway = gateway
+        self.checkout_mode = gateway.mode if gateway is not None else "manual"
         self.gateway_binding = token_digest(json.dumps([gateway.gateway, gateway.app_id, gateway.seller_id], separators=(",", ":"))) if gateway is not None else None
         self.consult_activity = {}
         self.path = Path(path).absolute()
@@ -245,24 +265,78 @@ class Store:
                     id TEXT PRIMARY KEY, user_id INTEGER NOT NULL UNIQUE REFERENCES portal_users(user_id),
                     service TEXT NOT NULL REFERENCES catalog(service), created_at INTEGER NOT NULL,
                     resolved INTEGER NOT NULL DEFAULT 0 CHECK(resolved IN (0,1)))""")
-            db.execute("""CREATE TABLE payment_intents (
-                order_id TEXT PRIMARY KEY REFERENCES orders(order_id) ON DELETE CASCADE,
-                out_trade_no TEXT NOT NULL UNIQUE, gateway_binding TEXT NOT NULL,
-                amount_fen INTEGER NOT NULL CHECK(typeof(amount_fen)='integer' AND amount_fen>0),
-                state TEXT NOT NULL CHECK(state IN ('creating','waiting','review','paid')),
-                trade_no TEXT UNIQUE, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL,
-                next_query_at INTEGER NOT NULL, last_recheck_at INTEGER NOT NULL DEFAULT 0)""")
+            if version < 5:
+                db.execute("""CREATE TABLE payment_intents (
+                    order_id TEXT PRIMARY KEY REFERENCES orders(order_id) ON DELETE CASCADE,
+                    out_trade_no TEXT NOT NULL UNIQUE, gateway_binding TEXT NOT NULL,
+                    amount_fen INTEGER NOT NULL CHECK(typeof(amount_fen)='integer' AND amount_fen>0),
+                    state TEXT NOT NULL CHECK(state IN ('creating','waiting','review','paid')),
+                    trade_no TEXT UNIQUE, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL,
+                    next_query_at INTEGER NOT NULL, last_recheck_at INTEGER NOT NULL DEFAULT 0)""")
+            if version < 6:
+                db.execute("""ALTER TABLE payment_intents ADD COLUMN provider TEXT NOT NULL
+                    DEFAULT 'alipay' CHECK(provider IN ('alipay','zpay'))""")
+                db.execute("""CREATE TABLE membership_offers (
+                    service TEXT PRIMARY KEY REFERENCES catalog(service),
+                    fee INTEGER NOT NULL CHECK(fee BETWEEN 0 AND 9999),
+                    minutes INTEGER NOT NULL CHECK(minutes BETWEEN 1 AND 10080))""")
+                db.executemany("INSERT INTO membership_offers VALUES (?,0,30)", [(s,) for s in sorted(MEMBERSHIPS)])
+                db.execute("""CREATE TABLE regional_prices (
+                    service TEXT NOT NULL REFERENCES membership_offers(service),
+                    region TEXT NOT NULL, price INTEGER NOT NULL CHECK(price BETWEEN 1 AND 100000),
+                    PRIMARY KEY(service,region))""")
+                db.execute("""CREATE TABLE fulfillments (
+                    order_id TEXT PRIMARY KEY REFERENCES portal_order_owners(order_id) ON DELETE CASCADE,
+                    region TEXT NOT NULL, purpose TEXT NOT NULL, fee INTEGER NOT NULL, minutes INTEGER NOT NULL,
+                    cdk TEXT UNIQUE, claimed_at INTEGER CHECK(claimed_at IS NULL OR cdk IS NOT NULL))""")
             db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
 
-    def catalog(self):
+    def catalog(self, offers=False):
         with self.connection() as db:
+            db.execute("BEGIN")
             prices = dict(db.execute("SELECT service,price FROM catalog"))
-        return {"items": [{"id": service, "price": prices[service]} for service in SERVICE_IDS]}
+            items = {s: {"id": s, "price": prices[s]} for s in SERVICE_IDS}
+            if offers:
+                for s, fee, minutes in db.execute("SELECT service,fee,minutes FROM membership_offers"):
+                    items[s]["offer"] = {"fee": fee, "minutes": minutes, "regions": []}
+                for s, region, price in db.execute("SELECT service,region,price FROM regional_prices ORDER BY region"):
+                    items[s]["offer"]["regions"].append({"region": region, "price": price})
+        return {"items": list(items.values())}
+
+    def set_offer(self, value, actor):
+        fields(value, ("service", "fee", "minutes", "regions"))
+        service, regions = value["service"], value["regions"]
+        fee, minutes = checked_terms(value)
+        if (not isinstance(service, str) or service not in MEMBERSHIPS or
+                not isinstance(regions, list) or len(regions) > len(REGIONS)):
+            raise PortalError(400, "invalid_offer")
+        enabled = {}
+        for entry in regions:
+            fields(entry, ("region", "price"))
+            region, price = entry["region"], entry["price"]
+            if (region not in REGIONS or region in enabled or price is None or
+                    not valid_price(price) or price <= fee):
+                raise PortalError(400, "invalid_offer")
+            enabled[region] = price
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            default = db.execute("SELECT price FROM catalog WHERE service=?", (service,)).fetchone()[0]
+            if default is not None and default <= fee:
+                raise PortalError(400, "invalid_offer")
+            db.execute("UPDATE membership_offers SET fee=?,minutes=? WHERE service=?", (fee, minutes, service))
+            db.execute("DELETE FROM regional_prices WHERE service=?", (service,))
+            db.executemany("INSERT INTO regional_prices VALUES (?,?,?)",
+                           [(service, region, price) for region, price in enabled.items()])
+            self.audit(db, actor, "offer")
 
     def set_price(self, service, price, actor=None):
         if service not in SERVICES or not valid_price(price):
             raise ValueError("invalid price")
         with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            terms = db.execute("SELECT fee FROM membership_offers WHERE service=?", (service,)).fetchone()
+            if terms and price is not None and price <= terms[0]:
+                raise ValueError("price must exceed the included service fee")
             db.execute("UPDATE catalog SET price=? WHERE service=?", (price, service))
             self.audit(db, actor, "price")
         return {"id": service, "price": price}
@@ -277,7 +351,8 @@ class Store:
                 raise ValueError("quote requires a pending inquiry without a quote")
             db.execute("UPDATE orders SET price=?,updated_at=? WHERE order_id=?", (price, int(time.time()), order_id))
             self.audit(db, actor, "quote", order_id)
-            automatic = self.gateway is not None and db.execute("SELECT 1 FROM portal_order_owners WHERE order_id=?", (order_id,)).fetchone() is not None
+            # ZPAY requires the purchaser's current IP. A quote is created by staff.
+            automatic = self.checkout_mode == "alipay" and db.execute("SELECT 1 FROM portal_order_owners WHERE order_id=?", (order_id,)).fetchone() is not None
             if automatic:
                 self._new_intent(db, order_id, price)
         if automatic:
@@ -296,7 +371,10 @@ class Store:
         finally:
             db.close()
 
-    def create(self, value, owner=None):
+    def create(self, value, owner=None, *, client_ip=None):
+        choice = checked_selection(value["selection"]) if "selection" in value else None
+        if choice and (not owner or value["service"] not in MEMBERSHIPS or value.get("expectedPrice") is None):
+            raise PortalError(400, "invalid_selection")
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             old = db.execute("SELECT * FROM orders WHERE request_id=?", (value["requestId"],)).fetchone()
@@ -306,10 +384,28 @@ class Store:
                     raise Conflict()
                 if old["service"] != value["service"] or old["email"] != value["email"]:
                     raise Conflict()
+                options = db.execute("SELECT region,purpose,fee,minutes FROM fulfillments WHERE order_id=?",
+                                     (old["order_id"],)).fetchone()
+                if ((dict(options) if options else None) != choice or
+                        (choice and old["receipt_price"] != value["expectedPrice"])):
+                    raise Conflict()
                 # Idempotent response is the original receipt, even after admin updates.
                 return {"orderId": old["order_id"], "price": old["receipt_price"], "status": "pending"}, False
             order_id, now = str(uuid.uuid4()), int(time.time())
             price = db.execute("SELECT price FROM catalog WHERE service=?", (value["service"],)).fetchone()[0]
+            if choice:
+                terms = db.execute("SELECT fee,minutes FROM membership_offers WHERE service=?",
+                                   (value["service"],)).fetchone()
+                if not terms or tuple(terms) != (choice["fee"], choice["minutes"]):
+                    raise PriceChanged()
+                if choice["region"] != "default":
+                    region = db.execute("SELECT price FROM regional_prices WHERE service=? AND region=?",
+                                        (value["service"], choice["region"])).fetchone()
+                    if region is None:
+                        raise PriceChanged()
+                    price = region["price"]
+                if price is None or price <= terms["fee"]:
+                    raise PriceChanged()
             if "expectedPrice" in value and value["expectedPrice"] != price:
                 raise PriceChanged()
             if owner is not None:
@@ -322,35 +418,60 @@ class Store:
             db.execute("INSERT INTO order_progress(order_id,stage) VALUES (?,'pending')", (order_id,))
             if owner is not None:
                 db.execute("INSERT INTO portal_order_owners VALUES (?,?)", (order_id, owner))
+                if choice:
+                    db.execute("""INSERT INTO fulfillments(order_id,region,purpose,fee,minutes)
+                                  VALUES (?,?,?,?,?)""", (order_id, choice["region"], choice["purpose"],
+                                                       choice["fee"], choice["minutes"]))
             if self.gateway is not None and owner is not None and price is not None:
+                if self.checkout_mode == "zpay":
+                    # Only the purchase location in the loopback proxy supplies this value.
+                    if not isinstance(client_ip, str) or "%" in client_ip:
+                        raise PortalError(503, "temporarily_unavailable")
+                    try:
+                        client_ip = str(ipaddress.ip_address(client_ip))
+                    except ValueError:
+                        raise PortalError(503, "temporarily_unavailable") from None
                 self._new_intent(db, order_id, price)
         if self.gateway is not None and owner is not None and price is not None:
-            self._precreate(order_id)
+            self._precreate(order_id, client_ip)
         return {"orderId": order_id, "price": price, "status": "pending"}, True
 
     def _new_intent(self, db, order_id, price):
         now = int(time.time())
-        db.execute("INSERT INTO payment_intents(order_id,out_trade_no,gateway_binding,amount_fen,state,trade_no,created_at,expires_at,next_query_at) VALUES (?,?,?,?,'creating',NULL,?,?,?)",
-                   (order_id, order_id.replace("-", ""), self.gateway_binding, price * 100, now,
-                    now + PAYMENT_LIFETIME_SECONDS, now + PAYMENT_RETRY_SECONDS))
+        number = (str(10**31 + secrets.randbelow(9 * 10**31)) if self.checkout_mode == "zpay"
+                  else order_id.replace("-", ""))
+        db.execute("""INSERT INTO payment_intents(order_id,out_trade_no,gateway_binding,amount_fen,state,
+                    trade_no,created_at,expires_at,next_query_at,provider) VALUES (?,?,?,?,'creating',NULL,?,?,?,?)""",
+                   (order_id, number, self.gateway_binding, price * 100, now,
+                    now + PAYMENT_LIFETIME_SECONDS, now + PAYMENT_RETRY_SECONDS, self.checkout_mode))
 
-    def _payment_fields(self, db, order_id):
-        row = db.execute("SELECT state,gateway_binding,expires_at FROM payment_intents WHERE order_id=?", (order_id,)).fetchone()
+    def _payment_fields(self, db, order_id, *, staff=False):
+        row = db.execute("SELECT state,gateway_binding,expires_at,provider,out_trade_no FROM payment_intents WHERE order_id=?", (order_id,)).fetchone()
         if row is None:
             return {}
         state = row["state"]
         if state != "paid" and (row["gateway_binding"] != self.gateway_binding or row["expires_at"] <= int(time.time())):
             state = "review"
-        return {"paymentMode": "alipay", "paymentState": state}
+        result = {"paymentMode": row["provider"], "paymentState": state}
+        if staff:
+            result["merchantOrder"] = row["out_trade_no"]
+        return result
 
-    def _precreate(self, order_id):
+    def _precreate(self, order_id, client_ip=None):
         # Intent is committed before network I/O. Never retry precreate, even on
         # timeout or a process crash: only query the same stable merchant number.
         with self.connection() as db:
             row = db.execute("SELECT i.*,o.service FROM payment_intents i JOIN orders o USING(order_id) WHERE order_id=?", (order_id,)).fetchone()
         try:
-            url = self.gateway.precreate(row["out_trade_no"], row["amount_fen"], "FrameAI " + row["service"] + " " + order_id[-8:])
-            if not isinstance(url, str) or not re.fullmatch(r"https://qr\.alipay\.com/[A-Za-z0-9_-]{6,160}", url):
+            subject = "FrameAI " + row["service"] + " " + order_id[-8:]
+            args = (row["out_trade_no"], row["amount_fen"], subject)
+            if row["provider"] == "zpay":
+                url = self.gateway.precreate(*args, client_ip)
+            else:
+                url = self.gateway.precreate(*args)
+            if not isinstance(url, str) or not (
+                    re.fullmatch(r"https://qr\.alipay\.com/[A-Za-z0-9_-]{6,160}", url) or
+                    (row["provider"] == "zpay" and re.fullmatch(r"https://zpayz\.cn/pay/[A-Za-z0-9/_-]{1,160}", url))):
                 raise ValueError("invalid gateway payment link")
         except Exception:
             with self.connection() as db:
@@ -393,7 +514,50 @@ class Store:
             db.execute("UPDATE payment_intents SET state='paid',trade_no=? WHERE order_id=?", (result["trade_no"], intent["order_id"]))
             db.execute("UPDATE order_progress SET stage='paid' WHERE order_id=?", (intent["order_id"],))
             db.execute("UPDATE orders SET updated_at=? WHERE order_id=?", (int(time.time()), intent["order_id"]))
-            self.audit(db, "alipay", "payment_verified", intent["order_id"])
+            self._issue_code(db, intent["order_id"])
+            self.audit(db, self.checkout_mode, "payment_verified", intent["order_id"])
+
+    @staticmethod
+    def _issue_code(db, order_id):
+        # A reference for the order owner, never a bearer token or proof of payment.
+        alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+        code = "FA-" + "-".join("".join(secrets.choice(alphabet) for _ in range(5)) for _ in range(4))
+        db.execute("UPDATE fulfillments SET cdk=? WHERE order_id=? AND cdk IS NULL", (code, order_id))
+
+    @staticmethod
+    def _fulfillment_fields(db, order_id, *, include_code=False):
+        row = db.execute("SELECT * FROM fulfillments WHERE order_id=?", (order_id,)).fetchone()
+        if not row:
+            return {}
+        details = {key: row[key] for key in ("region", "purpose", "fee", "minutes")}
+        details.update(claimState="claimed" if row["claimed_at"] is not None else "ready" if row["cdk"] else "unpaid",
+                       claimedAt=row["claimed_at"])
+        if include_code and row["cdk"]:
+            details["cdk"] = row["cdk"]
+        return {"fulfillment": details}
+
+    def claim(self, owner, order_id, cdk):
+        if not isinstance(order_id, str) or not isinstance(cdk, str) or not re.fullmatch(r"FA(?:-[A-Z2-9]{5}){4}", cdk):
+            raise PortalError(400, "invalid_claim")
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("""SELECT f.cdk,f.claimed_at,p.stage,i.state FROM fulfillments f
+                JOIN portal_order_owners x USING(order_id) JOIN orders o USING(order_id)
+                JOIN order_progress p USING(order_id) LEFT JOIN payment_intents i USING(order_id)
+                WHERE f.order_id=? AND x.user_id=? AND o.created_at>?""",
+                (order_id, owner, int(time.time()) - RETENTION_SECONDS)).fetchone()
+            if not row or not row["cdk"] or not hmac.compare_digest(row["cdk"], cdk):
+                raise OrderNotFound()
+            if row["stage"] not in ("paid", "processing", "done") or row["state"] not in (None, "paid"):
+                raise PortalError(409, "invalid_transition")
+            if row["claimed_at"] is None:
+                if row["stage"] != "paid":
+                    raise PortalError(409, "invalid_transition")
+                now = int(time.time())
+                db.execute("UPDATE fulfillments SET claimed_at=? WHERE order_id=?", (now, order_id))
+                db.execute("UPDATE orders SET updated_at=? WHERE order_id=?", (now, order_id))
+                self.audit(db, "owner", "claim", order_id)
+        return {"ok": True}
 
     def recheck(self, order_id, actor):
         # The staff action can recover an old uncertain payment but can never
@@ -510,6 +674,7 @@ class Store:
                 result["paymentUrl"] = None
             if owner is not None:
                 result.update(payment)
+                result.update(self._fulfillment_fields(db, row["order_id"], include_code=True))
             return result
 
     def mutate(self, order_id, action, amount=None, value=None, actor=None):
@@ -550,6 +715,7 @@ class Store:
                         stage in ("awaiting_payment", "reported") and row["payment_url"] is not None):
                     raise ValueError("payment requires an issued link or verified legacy order")
                 target = "paid"
+                self._issue_code(db, order_id)
             elif action == "reopen":
                 # Same original link only, after an administrator checked nonreceipt.
                 # An awaiting-payment retry is a no-op; never reopen a paid order.
@@ -564,6 +730,8 @@ class Store:
             elif action == "confirmed":
                 if stage not in ("paid", "processing"):
                     raise ValueError("processing requires verified payment")
+                if db.execute("SELECT 1 FROM fulfillments WHERE order_id=? AND claimed_at IS NULL", (order_id,)).fetchone():
+                    raise ValueError("owner must submit the paid order before fulfillment")
                 target, status = "processing", "confirmed"
             elif action == "done":
                 if stage not in ("processing", "done"):
@@ -715,7 +883,8 @@ class Store:
                 item["supportRequested"] = bool(item["supportRequested"])
                 if user_id is not None:
                     del item["email"]
-                item.update(self._payment_fields(db, item["orderId"]))
+                item.update(self._payment_fields(db, item["orderId"], staff=user_id is None))
+                item.update(self._fulfillment_fields(db, item["orderId"]))
                 items.append(item)
         return items
 
@@ -806,9 +975,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        if self.path.partition("?")[0] == "/api/zpay/notify":
+            return self.payment_notify("zpay")
         if self.path == "/api/catalog":
             try:
-                return self.send_json(200, self.server.store.catalog())
+                return self.send_json(200, self.server.store.catalog(self.headers.get("X-FrameAI-Offers") == "1"))
             except sqlite3.Error:
                 return self.send_json(503, {"error": "temporarily_unavailable"})
         if self.path != "/healthz":
@@ -820,7 +991,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except sqlite3.Error:
             self.send_json(503, {"ok": False})
 
-    def payment_notify(self):
+    def payment_notify(self, provider):
         def reply(code, message):
             body = message.encode("ascii")
             self.send_response(code)
@@ -830,18 +1001,25 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
         store = self.server.store
-        if store.gateway is None:
+        if provider != store.checkout_mode:
             return reply(404, "fail")
         types = self.headers.get_all("Content-Type", [])
         lengths = self.headers.get_all("Content-Length", [])
-        if (len(types) != 1 or not re.fullmatch(r"application/x-www-form-urlencoded(?:\s*;\s*charset\s*=\s*utf-8)?", types[0].strip(), re.IGNORECASE)
-                or "Transfer-Encoding" in self.headers or len(lengths) != 1
-                or not re.fullmatch(r"[0-9]{1,6}", lengths[0]) or not 0 < int(lengths[0]) <= MAX_NOTIFY_BODY):
-            return reply(400, "fail")
         try:
-            raw = self.rfile.read(int(lengths[0]))
-            if len(raw) != int(lengths[0]):
-                raise ValueError("short body")
+            if "Transfer-Encoding" in self.headers:
+                return reply(400, "fail")
+            if provider == "zpay":
+                raw = self.path.partition("?")[2].encode("ascii")
+                if lengths not in ([], ["0"]) or not 0 < len(raw) <= MAX_NOTIFY_BODY:
+                    return reply(400, "fail")
+            else:
+                if (len(types) != 1 or not re.fullmatch(r"application/x-www-form-urlencoded(?:\s*;\s*charset\s*=\s*utf-8)?", types[0].strip(), re.IGNORECASE)
+                        or len(lengths) != 1 or not re.fullmatch(r"[0-9]{1,6}", lengths[0])
+                        or not 0 < int(lengths[0]) <= MAX_NOTIFY_BODY):
+                    return reply(400, "fail")
+                raw = self.rfile.read(int(lengths[0]))
+                if len(raw) != int(lengths[0]):
+                    raise ValueError("short body")
             result = store.gateway.parse_notify(raw)
             if result is None:
                 raise ValueError("not a successful payment")
@@ -852,7 +1030,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         if self.path == "/api/alipay/notify":
-            return self.payment_notify()
+            return self.payment_notify("alipay")
         portal = self.path.startswith("/api/portal/")
         if not portal and self.path not in ("/api/bookings", "/api/order-status"):
             return self.send_json(404, {"error": "not_found"})
@@ -909,7 +1087,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def portal(self, value):
         route = self.path.removeprefix("/api/portal/")
         if route not in ("session", "register", "login", "logout", "purchase", "orders", "status",
-                         "queue", "manage", "invite", "price", "contact", "consult", "resolve"):
+                         "queue", "manage", "invite", "price", "offer", "claim", "contact", "consult", "resolve"):
             raise PortalError(404, "not_found")
         if not isinstance(value, dict):
             raise PortalError(400, "invalid_fields")
@@ -936,7 +1114,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             user = store.user(new_token)
             consultation = store.consultation(user["user_id"])
             del user["user_id"]
-            return self.send_json(200, {"user": user, "contact": store.contact(), "consultation": consultation, "checkoutMode": "alipay" if store.gateway is not None else "manual"}, new_token)
+            return self.send_json(200, {"user": user, "contact": store.contact(), "consultation": consultation, "checkoutMode": store.checkout_mode}, new_token)
         if route in ("session", "logout"):
             fields(value, ())
             if route == "logout":
@@ -945,18 +1123,26 @@ class Handler(http.server.BaseHTTPRequestHandler):
             consultation = store.consultation(user["user_id"]) if user else None
             if user:
                 del user["user_id"]
-            return self.send_json(200, {"user": user, "contact": store.contact(), "consultation": consultation, "checkoutMode": "alipay" if store.gateway is not None else "manual"}, "" if route == "logout" else None)
+            return self.send_json(200, {"user": user, "contact": store.contact(), "consultation": consultation, "checkoutMode": store.checkout_mode}, "" if route == "logout" else None)
         if user is None:
             raise PortalError(401, "authentication_required")
-        if route in ("queue", "manage", "invite", "price", "contact", "resolve"):
+        if route in ("queue", "manage", "invite", "price", "offer", "contact", "resolve"):
             if user["role"] not in ("staff", "admin"):
                 raise PortalError(403, "forbidden")
-            if route in ("invite", "price", "contact") and user["role"] != "admin":
+            if route in ("invite", "price", "offer", "contact") and user["role"] != "admin":
                 raise PortalError(403, "forbidden")
+        if route == "claim":
+            fields(value, ("orderId", "cdk"))
+            return self.send_json(200, store.claim(user["user_id"], value["orderId"], value["cdk"]))
         if route == "purchase":
-            fields(value, ("requestId", "service", "expectedPrice", "consent"))
+            fields(value, ("requestId", "service", "expectedPrice", "consent"), ("selection",))
+            selection = checked_selection(value.pop("selection")) if "selection" in value else None
             purchase = validate(json.dumps(dict(value, email=user["email"])).encode("utf-8"))
-            result, created = store.create(purchase, user["user_id"])
+            if selection:
+                purchase["selection"] = selection
+            # Dedicated header is overwritten, not appended, by the trusted local proxy.
+            ips = self.headers.get_all("X-FrameAI-Client-IP", [])
+            result, created = store.create(purchase, user["user_id"], client_ip=ips[0] if len(ips) == 1 else None)
             return self.send_json(201 if created else 200, result)
         if route == "orders":
             fields(value, ())
@@ -978,7 +1164,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if route == "invite":
             fields(value, ())
             return self.send_json(200, store.invite("staff", user["username"]))
-        if route == "price":
+        if route == "offer":
+            store.set_offer(value, user["username"])
+        elif route == "price":
             fields(value, ("service", "price"))
             if not isinstance(value["service"], str):
                 raise PortalError(400, "invalid_request")
@@ -1090,7 +1278,12 @@ def main(argv=None):
         require_admin()
     cli_actor = "cli:" + str(os.geteuid()) if os.name == "posix" else "cli"
     gateway = None
-    if args.command == "serve" and os.environ.get("FRAMEAI_ALIPAY_CONFIG"):
+    if args.command == "serve" and os.environ.get("FRAMEAI_ZPAY_CONFIG"):
+        if os.environ.get("FRAMEAI_ALIPAY_CONFIG"):
+            raise ValueError("configure only one payment gateway")
+        from zpay_gateway import ZpayGateway
+        gateway = ZpayGateway.from_file(os.environ["FRAMEAI_ZPAY_CONFIG"])
+    elif args.command == "serve" and os.environ.get("FRAMEAI_ALIPAY_CONFIG"):
         from alipay_gateway import AlipayGateway, GATEWAYS
         gateway = AlipayGateway.from_file(os.environ["FRAMEAI_ALIPAY_CONFIG"])
         db_path = os.environ.get("FRAMEAI_DB", DEFAULT_DB)

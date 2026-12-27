@@ -1017,3 +1017,24 @@ details a {
     scroll-behavior: auto !important;
   }
 }
+
+/* Account eligibility and the order handoff share the storefront spacing. */
+.offer-choices { margin: 28px 0; padding-block: 22px; border-block: 1px solid var(--line); }
+.offer-choices h3 { margin: 16px 0 10px; font-size: 15px; }
+.choice-chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 18px; }
+.choice-chips button { border: 1px solid var(--line); border-radius: 12px; padding: 11px 14px; min-height: 44px; text-align: left; }
+.choice-chips button small { display: block; color: var(--muted); margin-top: 4px; }
+.choice-chips button[aria-pressed="true"] { border-color: var(--teal); background: var(--wash); color: var(--teal); box-shadow: inset 0 0 0 1px var(--teal); }
+.fee-breakdown { color: var(--muted); font-size: 13px; line-height: 1.8; margin: 14px 0 20px; }
+.fee-breakdown strong { color: var(--ink); white-space: nowrap; }
+.selection-summary { border-radius: 12px; background: var(--wash); padding: 14px; margin: 18px 0; }
+.selection-summary p { font-size: 13px; color: var(--muted); margin-top: 6px; }
+.fulfillment { margin: 24px 0; padding: 22px; border: 1px solid var(--line); border-radius: 16px; background: var(--wash); }
+.fulfillment h2 { font-size: 20px; margin-bottom: 10px; }
+.fulfillment p { line-height: 1.8; margin-block: 8px; }
+.claim-code { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 14px 0; }
+.claim-code code { font-size: 15px; overflow-wrap: anywhere; user-select: all; }
+@media (max-width: 600px) { .choice-chips button { flex: 1 0 auto; } .fulfillment { padding: 16px; } .claim-code code { font-size: 13px; } }
+
+.card-fee { display: block; color: var(--muted); font-size: 12px; line-height: 1.8; margin-top: 12px; }
+@media (max-width: 600px) { .product .card-fee { grid-column: 1 / -1; } }

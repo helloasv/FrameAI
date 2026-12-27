@@ -1,6 +1,6 @@
-# FrameAI orders · v5
+# FrameAI orders · v6
 
-Python 3.10+ with local SQLite, bound to 127.0.0.1:18761 behind Nginx. Customers can submit an order, look up its progress, request support or report a payment. Manual payment remains the default. The optional [Alipay adapter](ALIPAY.md) creates an order-specific QR, verifies settlement and reports work to staff. There is no provider sign-in, automatic email or third-party fulfilment. Keep the database, contacts, order links, receipts and credentials out of source and logs.
+Python 3.10+ with local SQLite, bound to 127.0.0.1:18761 behind Nginx. Customers can submit an order, look up its progress, request support or report a payment. Manual payment remains the default. Either the optional [Alipay adapter](ALIPAY.md) or [ZPAY adapter](ZPAY.md) creates an order-specific QR, verifies settlement and reports work to staff. There is no provider sign-in, automatic email or third-party fulfilment. Keep the database, contacts, order links, receipts and credentials out of source and logs.
 
 ## Website accounts and workbench
 
@@ -8,8 +8,14 @@ Serve the new storefront and `/admin` on the same HTTPS origin. Use the exact pr
 
 - `session`, `login`, `register`, `logout` expose the current user and public business contacts. Registration is customer-only unless a valid one-use invite is supplied. A system operator runs `sudo python3 -I /opt/frameai-booking/booking.py invite admin` in a private terminal. Never log, publish or send an invite link in a URL. Use it within one hour on the workbench registration tab. Administrators can issue staff invites there. Root can revoke access with `disable USERNAME`, invalidating all sessions.
 - `purchase`, `orders`, `status` scope orders to the session owner. Legacy orders remain anonymous and cannot be linked by reusing an email address. The anonymous APIs below cannot access account orders. Unknown prices require a one-time quote. `consult` creates one pending presale request per account, independent of any payment.
-- Staff or administrators use `queue`, `manage` and `resolve`. Only administrators can use `price`, `contact` or `invite`. A global public business contact is used unless a per-order override exists. Merchant payment links remain order-specific. Manual orders require merchant verification. Automatic orders are verified server-side and support staff-triggered queries, never a manual override.
+- Staff or administrators use `queue`, `manage` and `resolve`. Only administrators can use `offer`, `price`, `contact` or `invite`. A global public business contact is used unless a per-order override exists. Merchant payment links remain order-specific. Manual orders require merchant verification. Automatic orders are verified server-side and support staff-triggered queries, never a manual override.
 - Accounts are retained separately. Orders, consultations and operation records are pruned after 30 days. The active queue includes open work and up to 1,000 completed records. Test account isolation and both interfaces with `node website/portal.integration.cjs` before deployment.
+
+## Membership checkout
+
+The website requests the catalog with `X-FrameAI-Offers: 1`. Eligible membership entries include an offer with a service fee included in the total, estimated processing minutes and a list of explicitly priced regions. Unpriced regions do not appear. Older clients retain their original catalog. The default price and each regional price are independent whole-CNY totals. A blank default is an inquiry. The fee must be below every active total. Administrators replace the region list with `POST /api/portal/offer` and fields service, fee, minutes, regions (array of region and price). To disable a region, omit its row. Use the separate price route for the default total.
+
+New priced membership requests carry a selection object with region, purpose, fee and minutes. The server validates the offer under a write lock and snapshots the selected terms and total. A stale submission must be reviewed again. Only the verified payment transition for such an order issues a single code. The order owner can see it in authenticated order status and submit it using `POST /api/portal/claim` with orderId and cdk. Replays do not issue another code, reset the queue or duplicate work. The code alone cannot authenticate anyone or prove payment. Staff can begin work only after submission and mark completion only after actual manual delivery. The estimate starts with submission and does not change an order’s stage. No provider credentials or SMS codes are accepted. Orders without this snapshot keep their original fulfillment path.
 
 ## Public contract
 
@@ -76,7 +82,7 @@ they assume a new service user and Python 3.10+ at `/usr/bin/python3`:
 ```sh
 sudo useradd --system --user-group --home-dir /var/lib/frameai-booking --no-create-home --shell /usr/sbin/nologin frameai-booking
 sudo install -d -o root -g root -m 0755 /opt/frameai-booking
-sudo install -o root -g root -m 0644 booking.py /opt/frameai-booking/booking.py
+sudo install -o root -g root -m 0644 booking.py alipay_gateway.py zpay_gateway.py /opt/frameai-booking/
 sudo install -d -o frameai-booking -g frameai-booking -m 0700 /var/lib/frameai-booking
 sudo install -o root -g root -m 0644 frameai-booking.service frameai-booking-prune.service frameai-booking-prune.timer /etc/systemd/system/
 sudo systemctl daemon-reload
@@ -89,7 +95,7 @@ Default `FRAMEAI_DB=/var/lib/frameai-booking/orders.sqlite3` is set explicitly i
 both service units. The database is mode 0600 in a mode 0700 directory; SQLite
 journals inherit umask 0077. Do not set the database to a shared directory: the
 application enforces mode 0700 on its direct parent. Code is root-owned and the
-service user cannot edit it. Schema creation and the v5 migration run automatically at startup; review the
+service user cannot edit it. Schema creation and the v6 migration run automatically at startup; review the
 migration and rollback section before upgrading a database with retained orders. Keep SQLite files off NFS/network shares.
 
 Merge `nginx.example.conf` into the existing Nginx configuration: zone directives
@@ -125,15 +131,19 @@ A merchant must handle expired links, disputes, transaction closure and refunds 
 
 ## Migration and rollback
 
-Stop writers and the prune timer. Back up SQLite consistently outside the site in a 0700 directory with 0600 files. Preserve the same retention boundary. Upgrade the CLI and service together. Run the synthetic tests and check the restricted Nginx POST route and rate limits. The migration uses a write transaction and sets user_version=5. Pre-v2 databases first migrate to the ten-column order layout. Existing order values and catalog prices are preserved. The progress table has a cascading foreign key to orders. Older confirmed and done rows become legacy_confirmed or legacy_done without assuming payment. Verify both directions of the original order and price comparisons, foreign keys, health and the prune timer.
+Stop writers and the prune timer. Back up SQLite consistently outside the site in a 0700 directory with 0600 files. Preserve the same retention boundary. Upgrade the CLI and service together. Run the synthetic tests and check the restricted Nginx POST route and rate limits. The migration uses a write transaction and sets user_version=6. Pre-v2 databases first migrate to the ten-column order layout. Existing order values and catalog prices are preserved. The progress table has a cascading foreign key to orders. Older confirmed and done rows become legacy_confirmed or legacy_done without assuming payment. Verify both directions of the original order and price comparisons, foreign keys, health and the prune timer.
 
 Upgrading v3 to v4 adds account, session, invitation, ownership, consultation, audit and global contact tables within a write transaction. No old order is assigned to a new user. Check all existing orders, catalog rows and order_progress rows in both directions before reopening intake. Test anonymous desktop compatibility and the separate authenticated routes.
 
-A pre-upgrade backup may only be restored before intake resumes and when no newer writes would be lost. Once v5 accepts orders, keep the v5 service and database if reverting static files. Older binaries are not compatible with v5.
+A pre-upgrade backup may only be restored before intake resumes and when no newer writes would be lost. Once v6 accepts orders, retain the v6 service, database and a claim-capable frontend. Old frontends cannot submit a paid order for processing. Do not downgrade the live database.
+
+### v5 to v6
+
+Migrate in a write transaction. Keep existing intent bindings, mark old intents as Alipay and preserve all previous columns. Create membership_offers, regional_prices and fulfillments. Default to zero included fee, 30 estimated minutes and no extra regions on a fresh installation. Configure fees separately from the catalog. Verify no new intents, claims or codes are backfilled. Publish both offer and claim routes and the [ZPAY](ZPAY.md) callback. Both provider settings must be absent for manual mode.
 
 ### v4 to v5
 
-Keep the existing v4 tables and data, add payment_intents with one row per automatic order. No intents are created during migration. Compare every historical table in both directions and verify integrity before restoring traffic. Install alipay_gateway.py next to booking.py. Make sure the dedicated POST location for /api/alipay/notify is installed. Absence of FRAMEAI_ALIPAY_CONFIG preserves manual mode and rejects callbacks. See [payment configuration and offline tests](ALIPAY.md).
+Keep the existing v4 tables and data, add payment_intents with one row per automatic order. No intents are created during migration. Compare every historical table in both directions and verify integrity before restoring traffic. Install alipay_gateway.py next to booking.py. Make sure the dedicated POST location for /api/alipay/notify is installed. Without its configuration the Alipay callback is disabled. See [payment configuration and offline tests](ALIPAY.md).
 
 ## Isolated checks
 

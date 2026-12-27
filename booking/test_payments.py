@@ -61,7 +61,8 @@ class Payments(unittest.TestCase):
     def test_atomic_v4_migration_preserves_all_old_rows_and_no_collection(self):
         order_id, _ = self.create(owner=None)
         with self.store.connection() as db:
-            db.execute("DROP TABLE payment_intents")
+            for table in ("fulfillments", "regional_prices", "membership_offers", "payment_intents"):
+                db.execute("DROP TABLE " + table)
             db.execute("PRAGMA user_version=4")
             tables = [row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")]
             before = {table: [tuple(row) for row in db.execute("SELECT * FROM " + table)] for table in tables}
@@ -73,7 +74,7 @@ class Payments(unittest.TestCase):
                 self.assertEqual([tuple(row) for row in db.execute("SELECT * FROM " + table)], rows)
             self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
             self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 5)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], booking.SCHEMA_VERSION)
             self.assertEqual(db.execute("SELECT count(*) FROM payment_intents").fetchone()[0], 0)
         self.assertEqual(self.gateway.created, [])
         self.assertNotIn("paymentMode", migrated.progress({"orderId": order_id, "email": "synthetic@example.test", "action": "read"}))

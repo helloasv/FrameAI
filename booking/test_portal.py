@@ -312,7 +312,7 @@ class PortalStoreTests(StoreFixture, unittest.TestCase):
         self.store.mutate(receipt['orderId'], 'contact', value=('wechat', 'Support_123'))
         with self.store.connection() as db:
             before = {table: [tuple(row) for row in db.execute('SELECT * FROM ' + table)] for table in ('orders', 'catalog', 'order_progress')}
-            for table in ('payment_intents', 'portal_consultations', 'portal_order_owners', 'portal_sessions', 'portal_invites', 'portal_users', 'portal_contact', 'portal_audit'):
+            for table in ('fulfillments', 'regional_prices', 'membership_offers', 'payment_intents', 'portal_consultations', 'portal_order_owners', 'portal_sessions', 'portal_invites', 'portal_users', 'portal_contact', 'portal_audit'):
                 db.execute('DROP TABLE ' + table)
             db.execute('PRAGMA user_version=3')
             db.execute('CREATE TABLE portal_users(sentinel TEXT)')

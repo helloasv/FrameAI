@@ -2262,9 +2262,12 @@ export default qrcode;
 export const stringToBytes = qrcode.stringToBytes;
 
 // FrameAI. Render in this document only. Never send an order link to a third party.
-export function renderPaymentQR(element, url) {
+export function renderPaymentQR(element, url, mode) {
   element.replaceChildren();
-  if (typeof url !== 'string' || !/^https:\/\/qr\.alipay\.com\/[a-zA-Z0-9_-]{6,160}$/.test(url)) {
+  if (typeof url !== 'string' || !(
+    /^https:\/\/qr\.alipay\.com\/[a-zA-Z0-9_-]{6,160}(?![\s\S])/.test(url) ||
+    (mode === 'zpay' && /^https:\/\/zpayz\.cn\/pay\/[A-Za-z0-9/_-]{1,160}(?![\s\S])/.test(url))
+  )) {
     throw new TypeError('Unsupported payment destination');
   }
   const qr = qrcode(0, 'M');

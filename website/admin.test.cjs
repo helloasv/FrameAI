@@ -643,3 +643,250 @@ test("staff requests an official query without issuing another payment", async (
   );
   assert.match(f.get("#message").textContent, /没有查到/);
 });
+const offer = { fee: 6, minutes: 30, regions: [{ region: "US", price: 180 }] };
+const fulfillment = (extra = {}) => ({
+  region: "US",
+  purpose: "renew",
+  fee: 6,
+  minutes: 30,
+  claimState: "ready",
+  claimedAt: null,
+  ...extra,
+});
+
+test("admin edits per-product included fee and regional totals without changing default total", async (t) => {
+  let current = { id: "chatgpt-plus", price: 150, offer };
+  const f = await fixture(t, {
+    role: "admin",
+    handler: async (url, body) => {
+      if (url === "/api/catalog") return { body: { items: [current] } };
+      if (url.endsWith("/offer")) {
+        current = {
+          ...current,
+          offer: {
+            fee: body.fee,
+            minutes: body.minutes,
+            regions: body.regions,
+          },
+        };
+        return { body: { ok: true } };
+      }
+    },
+  });
+  await tick();
+  assert.equal(
+    f.calls.find((c) => c.url === "/api/catalog").options.headers[
+      "X-FrameAI-Offers"
+    ],
+    "1",
+  );
+  assert.equal(f.get("#offer-form").hidden, false);
+  assert.match(f.get("#offer-preview").textContent, /144 \+ 6 = 150/);
+  assert.match(f.get("#offer-preview-US").textContent, /174 \+ 6 = 180/);
+  f.input("#offer-form [name=fee]", "0");
+  f.input("#offer-form [name=minutes]", "45");
+  f.input("#offer-form [name=region-US]", "");
+  f.input("#offer-form [name=region-PH]", "165");
+  assert.match(f.get("#offer-preview").textContent, /150 \+ 0 = 150/);
+  await f.submit("#offer-form");
+  await f.click("#confirm-yes");
+  assert.deepEqual(f.calls.find((c) => c.url.endsWith("/offer")).body, {
+    service: "chatgpt-plus",
+    fee: 0,
+    minutes: 45,
+    regions: [{ region: "PH", price: 165 }],
+  });
+  assert.match(f.get("#current-price").textContent, /¥150/);
+  assert.equal(f.get("#offer-form [name=region-US]").value, "");
+  assert.equal(f.calls.filter((c) => c.url === "/api/catalog").length, 2);
+  assert.equal(
+    f.calls.some((c) => c.url.endsWith("/price")),
+    false,
+  );
+});
+
+test("offer settings reject invalid fees, estimates and totals before confirmation", async (t) => {
+  const f = await fixture(t, {
+    role: "admin",
+    handler: async (url) =>
+      url === "/api/catalog"
+        ? { body: { items: [{ id: "chatgpt-plus", price: 150, offer }] } }
+        : undefined,
+  });
+  await tick();
+  for (const [field, value] of [
+    ["fee", "150"],
+    ["fee", "-1"],
+    ["fee", "1.5"],
+    ["fee", ""],
+    ["fee", "10000"],
+    ["minutes", "0"],
+    ["minutes", "10081"],
+    ["minutes", "1.5"],
+    ["region-US", "6"],
+    ["region-US", "2.5"],
+  ]) {
+    f.input("#offer-form [name=fee]", "6");
+    f.input("#offer-form [name=minutes]", "30");
+    f.input("#offer-form [name=region-US]", "180");
+    f.input(`#offer-form [name=${field}]`, value);
+    await f.submit("#offer-form");
+    assert.equal(f.get("dialog").open, false, `${field}: ${value}`);
+    assert.match(f.get("#message").textContent, /有效整数/);
+  }
+  assert.equal(
+    f.calls.some((c) => c.url.endsWith("/offer")),
+    false,
+  );
+});
+
+test("claimed paid orders alert again, gate fulfillment and copy only a safe ticket", async (t) => {
+  const f = await fixture(t, {
+    queue: [
+      order({
+        price: 180,
+        stage: "paid",
+        paymentMode: "zpay",
+        fulfillment: fulfillment(),
+        secret: "SYNTHETIC-SECRET-CDK",
+      }),
+    ],
+  });
+  await f.click("#notifications");
+  await f.click(".order-open");
+  assert.match(f.get("#detail").textContent, /已收款·待客户提交/);
+  assert.match(f.get(".fulfillment-wait").textContent, /预计时间尚未开始/);
+  assert.equal(f.get("#detail .actions").children.length, 0);
+  const copied = [];
+  Object.defineProperty(f.win.navigator, "clipboard", {
+    value: { writeText: async (text) => copied.push(text) },
+  });
+  await f.click("#copy-ticket");
+  assert.match(copied[0], /续费/);
+  assert.match(copied[0], /美国（US）/);
+  assert.match(copied[0], /174 \+ 6 = 180/);
+  assert.doesNotMatch(copied[0], /customer@|SYNTHETIC-SECRET|CDK/);
+  f.state.queue = [
+    order({
+      price: 180,
+      stage: "paid",
+      paymentMode: "zpay",
+      fulfillment: fulfillment({
+        claimState: "claimed",
+        claimedAt: Math.floor(Date.now() / 1000) - 3600,
+      }),
+    }),
+  ];
+  await f.poll();
+  assert.equal(f.notifications.length, 1);
+  assert.match(f.get("#detail .actions").textContent, /开始人工办理/);
+  assert.match(f.get(".fulfillment-wait.late").textContent, /已超过预计时间/);
+  await f.poll();
+  assert.equal(f.notifications.length, 1);
+  assert.doesNotMatch(JSON.stringify(f.notifications), /customer@|11111111/);
+  f.state.queue[0].fulfillment.claimedAt = Math.floor(Date.now() / 1000) - 60;
+  await f.poll();
+  assert.match(f.get(".fulfillment-wait").textContent, /预计还需约 29 分钟/);
+  assert.equal(f.get(".fulfillment-wait.late"), null);
+  f.state.queue[0].stage = "done";
+  f.state.queue[0].fulfillment.claimedAt = Math.floor(Date.now() / 1000) - 7200;
+  await f.poll();
+  assert.match(f.get(".fulfillment-wait").textContent, /计时已结束/);
+  assert.equal(f.get(".fulfillment-wait.late"), null);
+});
+
+test("ZPAY uses provider recheck and suppresses all manual receipt forms", async (t) => {
+  const f = await fixture(t, {
+    session: { ...account("staff"), checkoutMode: "zpay" },
+    queue: [
+      order({
+        stage: "awaiting_payment",
+        paymentMode: "zpay",
+        paymentState: "review",
+        fulfillment: fulfillment({ claimState: "unpaid" }),
+      }),
+    ],
+  });
+  assert.match(f.get(".intro").textContent, /ZPAY 支付宝/);
+  await f.click(".order-open");
+  assert.equal(f.get("#paid-form"), null);
+  assert.equal(f.get("#paylink-form"), null);
+  assert.equal(f.get("#quote-form"), null);
+  assert.equal(
+    f.get("#detail .actions button").textContent,
+    "向ZPAY 支付宝查单",
+  );
+  await f.click("#detail .actions button");
+  await f.click("#confirm-yes");
+  assert.equal(
+    f.calls.find((c) => c.url.endsWith("/manage")).body.action,
+    "recheck",
+  );
+});
+
+test("margin calculator is admin-only, accessible and local without saving", async (t) => {
+  const staff = await fixture(t);
+  assert.equal(staff.get("#margin-calculator"), null);
+  const f = await fixture(t, { role: "admin" });
+  await tick();
+  const panel = f.get("#margin-calculator");
+  assert.equal(panel.tagName, "DETAILS");
+  assert.equal(panel.open, false);
+  assert.equal(panel.querySelector("summary").textContent, "试算到账与毛利");
+  assert.match(panel.textContent, /1\.6%.*参考样例.*并非商户合同费率/);
+  assert.match(panel.textContent, /与商品展示的服务费分开/);
+  assert.equal(f.get("#margin-result").getAttribute("aria-live"), "polite");
+  for (const id of ["margin-total", "margin-rate", "margin-cost"])
+    assert.ok(panel.querySelector(`label[for=${id}]`));
+  assert.equal(f.get("#margin-total").value, "");
+  assert.equal(f.get("#margin-cost").value, "");
+  const before = f.calls.length;
+  const settings = f.get("#price-form [name=price]").value;
+  f.input("#margin-total", "12.34");
+  assert.match(f.get("#margin-result").textContent, /渠道费.*0\.20 元.*到账：12\.14 元/);
+  assert.match(f.get("#margin-result").textContent, /采购成本未知/);
+  f.input("#margin-cost", "10.00");
+  assert.match(f.get("#margin-result").textContent, /毛利：2\.14 元.*17\.34%/);
+  f.input("#margin-rate", "0");
+  assert.match(f.get("#margin-result").textContent, /渠道费.*0\.00 元.*到账：12\.34 元.*毛利：2\.34 元/);
+  assert.equal(f.get("#price-form [name=price]").value, settings);
+  assert.equal(panel.querySelector("button,form"), null);
+  await tick();
+  assert.equal(f.calls.length, before);
+});
+
+test("margin calculator rounds channel fee to fen and preserves unknown and negative margins", async (t) => {
+  const f = await fixture(t, { role: "admin" });
+  f.input("#margin-rate", "1");
+  f.input("#margin-total", "0.50");
+  assert.match(f.get("#margin-result").textContent, /渠道费.*0\.01 元.*到账：0\.49 元/);
+  f.input("#margin-cost", "1.00");
+  assert.match(f.get("#margin-result").textContent, /毛利：-0\.51 元.*-102\.00%/);
+  f.input("#margin-cost", "0");
+  assert.match(f.get("#margin-result").textContent, /毛利：0\.49 元/);
+  f.input("#margin-cost", "");
+  assert.match(f.get("#margin-result").textContent, /采购成本未知/);
+  f.input("#margin-rate", "100");
+  assert.match(f.get("#margin-result").textContent, /渠道费.*0\.50 元.*到账：0\.00 元/);
+});
+
+test("margin calculator rejects invalid decimals without stale estimates or requests", async (t) => {
+  const f = await fixture(t, { role: "admin" });
+  await tick();
+  const before = f.calls.length;
+  for (const [field, value] of [
+    ["total", ""], ["total", "0"], ["total", "1e2"], ["total", "1.001"],
+    ["total", "-1"], ["total", "1000000000"], ["total", "NaN"],
+    ["rate", ""], ["rate", "100.01"], ["rate", "-1"], ["rate", "1.001"],
+    ["cost", "-1"], ["cost", "1.001"], ["cost", "unknown"],
+  ]) {
+    f.input("#margin-total", "12.34");
+    f.input("#margin-rate", "1.6");
+    f.input("#margin-cost", "");
+    f.input(`#margin-${field}`, value);
+    assert.match(f.get("#margin-result").textContent, /请填写/);
+    assert.doesNotMatch(f.get("#margin-result").textContent, /到账：/);
+  }
+  await tick();
+  assert.equal(f.calls.length, before);
+});
