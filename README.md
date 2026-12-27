@@ -4,7 +4,7 @@
 
 ## 本次更新
 
-已登录但没有联系邮箱的账号，可在确认订单时补填一次。下单成功后保存在本人账号，后续无需再填。已登记邮箱的账号保持原流程。订单信息不完整时，页面会显示对应的提示。
+确认订单时，未登记邮箱的用户可以直接在「内容」与「付款」之间的「联系邮箱」一栏填写地址。下单成功后保存到本人账号。已登记邮箱的用户可在同一位置核对地址。若旧标签页仍显示空白行，请重新打开商品详情。
 
 16 款商品都增加了适用场景、服务范围、核对方法和售后说明。付款前可在确认页复核。未到账、重复收款、权益异常或交付有误时，在「我的订单」中打开原单并点「请求客服」。记录清理后可从「咨询客服」发起回访。
 
@@ -40,7 +40,10 @@ ZPAY 支付宝可选指定通道。离线测试覆盖按单出码、签名验真
 
 先备份并升级[订单服务 v9](https://github.com/helloasv/FrameAI/tree/main/booking)，按示例单独将 /api/portal/price 的请求体限制调至 8 KB，确认带 X-FrameAI-Offers 头的目录有 16 款商品、桌面默认目录有 15 款，再切换静态目录。HTTPS 同源 POST，保留浏览器 Cookie。历史 `booking.js` 只供兼容测试。不要发布数据库、测试、邀请码或运维脚本。
 
+修改 `store.js` 或 `styles.css` 后，先运行下面的版本更新命令，将生成的 `index.html` 与资源一并提交。入口页应使用 `Cache-Control: no-cache`，以便浏览器在再次访问时检查新版本。
+
 ```sh
+node website/version-assets.cjs
 node website/website.test.cjs
 node --test website/admin.test.cjs website/booking.test.cjs website/store-payment.test.cjs
 node website/alipay.integration.cjs
