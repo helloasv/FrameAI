@@ -1,4 +1,4 @@
-import { titles, symbol, validStatus, stages, deliveryGuide } from "./app.js?v=9c2e879d9a82";
+import { titles, symbol, validStatus, stages, deliveryGuide } from "./app.js?v=0ef66405f2a8";
 
 // Keep the desktop catalog stable. The website also offers personal onboarding.
 const webTitles = new Map([...titles, ["registration-help", "新账号注册指导"]]);
@@ -240,7 +240,7 @@ async function api(endpoint, payload = {}) {
       ? "/api/order-status"
       : "/api/portal/" + endpoint;
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 15000);
+  const timeout = setTimeout(() => controller.abort(), endpoint === "purchase" ? 40000 : endpoint === "payment-code" ? 65000 : 15000);
   try {
     const res = await fetch(url, {
       method: catalog ? "GET" : "POST",
@@ -518,6 +518,7 @@ function renderProgress(data, auto) {
   const { stage, service, price, paymentUrl, supportRequested } = data;
   const automatic = autoMode(data.paymentMode);
   const hosted = typeof paymentUrl === "string" && paymentUrl.startsWith("https://ai.thelinkfx.com/api/zpay/pay/");
+  const linkOnly = hosted || (data.paymentMode === "zpay" && data.paymentDisplay === "link");
   const pay =
     validStatus(data, data.orderId) && (!hosted || !legacyEmail) &&
     paymentUrl &&
@@ -536,8 +537,10 @@ function renderProgress(data, auto) {
       : data.paymentState === "waiting"
         ? ["请付款", "付款后自动核对，无需上报。"]
         : ["待人工查账", "暂时无法确认付款状态，请联系客服，避免重复支付。"];
+    if (data.paymentState === "review" && data.paymentIssue === "unavailable")
+      [label, description] = ["暂时无法获取付款码", "已保留原单，请稍后重试或联系客服，无需重新下单。"];
   }
-  if (data.statusReadFailed && data.paymentState !== "review")
+  if (data.statusReadFailed)
     [label, description] = ["暂时无法读取付款状态", "付款入口已暂时隐藏，请稍后刷新重试，避免重复支付。"];
   if (stage === "paid") {
     [label, description] = data.fulfillment?.claimState === "ready"
@@ -557,8 +560,9 @@ function renderProgress(data, auto) {
       <div class="line">${artwork(service, true)}<strong>${webTitles.get(service)}</strong><b>${money(price)}</b></div>
       <div role="status"><h1>${label}</h1><p>${description}</p></div>
       ${progress < 0 ? "" : `<ol class="progress" aria-label="办理进度">${["下单", "付款", "核对", "收款", "办理", "完成"].map((name, i) => `<li class="${i <= progress ? "on" : ""}" ${i === progress ? 'aria-current="step"' : ""}>${name}</li>`).join("")}</ol>`}
-      ${pay ? `<section class="pay"><div id="qr"></div><div><b>${hosted ? "支付宝扫码付款" : data.paymentMode === "zpay" ? "ZPAY 支付宝" : "支付宝"} · ${money(price)}</b>
+      ${pay ? `<section class="pay">${linkOnly ? "" : '<div id="qr"></div>'}<div><b>${data.paymentMode === "zpay" ? "ZPAY 支付宝" : "支付宝"} · ${money(price)}</b>
         ${act("pay", hosted ? "打开支付宝收银台" : "进入支付宝付款 ↗", "btn")}${automatic ? "" : act("reported", "我已付款，申请核对", "outline")}</div></section>` : ""}
+      ${canRequestQr(data) ? act("payment-code", "重新获取付款码", "btn") : ""}
       ${fulfillmentPanel(data)}
       <div class="serial">${data.orderId} ${copy(data.orderId, "复制单号")}</div>
       <div class="minor">${act("refresh", "刷新进度")}<small>自动更新</small></div>
@@ -568,9 +572,9 @@ function renderProgress(data, auto) {
     <p class="hint">无需提供密码或验证码。</p></aside></div>`,
     !auto,
   );
-  if (pay) {
+  if (pay && !linkOnly) {
     const node = document.getElementById("qr");
-    import("./order-qr.js?v=eba7f96aa48b")
+    import("./order-qr.js?v=0b1a26121f59")
       .then(({ renderPaymentQR }) => {
         if (node.isConnected && last === data)
           renderPaymentQR(node, paymentUrl, data.paymentMode);
@@ -579,6 +583,12 @@ function renderProgress(data, auto) {
         node.textContent = "请使用付款按钮";
       });
   }
+}
+function canRequestQr(data) {
+  return !legacyEmail && !data.statusReadFailed && validStatus(data, orderId) &&
+    data.paymentMode === "zpay" && data.canRequestQr === true &&
+    data.paymentState === "review" && data.paymentIssue === "unavailable" &&
+    ["pending", "awaiting_payment"].includes(data.stage);
 }
 function resetProgress() {
   clearTimeout(timer);
@@ -775,6 +785,10 @@ async function finishForm(form) {
       };
     }
     let receipt;
+    const submit = form.querySelector("button");
+    const submitLabel = submit.textContent;
+    submit.disabled = true;
+    submit.textContent = autoMode(checkoutMode) ? "正在创建订单并获取付款码…" : "正在创建订单…";
     try {
       receipt = await api("purchase", contactEmail ? { ...draft, contactEmail } : draft);
     } catch (e) {
@@ -789,6 +803,11 @@ async function finishForm(form) {
       await loadPrices();
       await show("detail");
       return say("商品价格已更新，请重新核对后下单。");
+    } finally {
+      if (submit.isConnected) {
+        submit.disabled = false;
+        submit.textContent = submitLabel;
+      }
     }
     if (!validId.test(receipt.orderId)) throw Error("receipt");
     if (contactEmail) user.email = contactEmail;
@@ -886,6 +905,23 @@ async function click(node) {
     orderId = "";
     resume = "catalog";
     return navigate("home", true);
+  }
+  if (go === "payment-code") {
+    if (!last || !canRequestQr(last)) return;
+    await progress("read", true);
+    if (!canRequestQr(last)) return;
+    last = { ...last, canRequestQr: false, paymentUrl: null, paymentState: "creating" };
+    renderProgress(last, true);
+    clearTimeout(timer);
+    try {
+      const result = await api("payment-code", { orderId });
+      if (result.ok !== true) throw Error("payment-code");
+    } catch (e) {
+      say(message(e));
+    } finally {
+      await progress("read");
+    }
+    return;
   }
   if (go === "pay" && last?.paymentUrl && validStatus(last, orderId)) {
     // Re-read before opening so an expired/review code is never reused.

@@ -846,6 +846,15 @@ test("ZPAY uses provider recheck and suppresses all manual receipt forms", async
   );
 });
 
+test("ZPAY balance issue guides staff in both queue and details", async (t) => {
+  const f = await fixture(t, { queue: [order({ stage: "awaiting_payment", paymentMode: "zpay", paymentState: "review", paymentIssue: "balance" })] });
+  const expected = /ZPAY 商户手续费余额不足，请在 ZPAY 后台补足余额，再让顾客在原单重新获取付款码，无需重下单/;
+  assert.match(f.get("#orders").textContent, expected);
+  await f.click(".order-open");
+  assert.match(f.get("#detail .note").textContent, expected);
+  assert.doesNotMatch(f.get("#detail .note").textContent, /不要重复发码/);
+});
+
 test("margin calculator is admin-only, accessible and local without saving", async (t) => {
   const staff = await fixture(t);
   assert.equal(staff.get("#margin-calculator"), null);

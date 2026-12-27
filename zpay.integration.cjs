@@ -18,6 +18,8 @@ const transport = (url,options) => {
   return nativeFetch(url,options);
 };
 const hosted = process.argv.includes("--hosted");
+const balance = process.argv.includes("--balance");
+assert.ok(!(hosted && balance), "--balance exercises native QR only");
 const decodeQR=Boolean(process.env.FRAMEAI_QR_READER || process.env.FRAMEAI_QR_DECODE === "1");
 const html = name => readFileSync(join(__dirname,name),"utf8");
 async function until(predicate, label) {
@@ -29,7 +31,7 @@ async function until(predicate, label) {
 }
 
 async function scenario() {
-  const child=spawn(process.env.PYTHON||"python",["-I","-u",join(__dirname,"../booking/isolated_zpay.py"),...(hosted?["--hosted"]:[])],{stdio:["pipe","pipe","inherit"]});
+  const child=spawn(process.env.PYTHON||"python",["-I","-u",join(__dirname,"../booking/isolated_zpay.py"),...(hosted?["--hosted"]:[]),...(balance?["--balance"]:[])],{stdio:["pipe","pipe","inherit"]});
   const exit = new Promise((resolve,reject)=>{child.once("exit",resolve);child.once("error",reject);});
   const timer=setTimeout(()=>child.kill(),60000);
   const lines=createInterface({input:child.stdout})[Symbol.asyncIterator]();
@@ -45,15 +47,17 @@ async function scenario() {
     assert.ok(Number.isInteger(port)&&port>0&&port<65536);
     const base="http://127.0.0.1:"+port;
     const sent=[];
+    const paymentRequests=[];
     function client() {
       let cookie="";
       async function fetch(path,options={}) {
-        assert.match(path,/^\/api\/(portal\/[a-z]+|catalog)$/);
+        assert.match(path,/^\/api\/(portal\/[a-z-]+|catalog)$/);
         const headers=new Headers(options.headers);
         if(cookie) headers.set("Cookie",cookie);
         headers.set("Origin",origin);
         headers.set("X-FrameAI-Client-IP","192.0.2.32");
         if(path.endsWith("/purchase"))sent.push(JSON.parse(options.body));
+        if(path.endsWith("/payment-code"))paymentRequests.push(JSON.parse(options.body));
         const res=await transport(base+path,{...options,headers,redirect:"error"});
         const issued=res.headers.get("set-cookie");
         if(issued)cookie=issued.split(";")[0];
@@ -170,7 +174,20 @@ async function scenario() {
     }
     el('#purchase input[name="consent"]').checked=true;
     el("#purchase").dispatchEvent(new window.Event("submit",{bubbles:true,cancelable:true}));
-    await until(()=>el("#qr svg path")&&idle(),"signed QR");
+    if (balance) {
+      await until(()=>Array.from(window.document.querySelectorAll("button")).some(b=>b.textContent.includes("重新获取付款码"))&&idle(),"balance retry button");
+      assert.ok(!el("#qr svg") && !el('[data-go="pay"]'),"balance shortage exposes no stale payment code");
+      const pending=(await buyer.api("orders")).items[0];
+      const status=await buyer.api("status",{orderId:pending.orderId,action:"read"});
+      assert.equal(status.paymentIssue,"unavailable");
+      assert.equal(status.paymentUrl,null);
+      assert.equal(status.canRequestQr,true);
+      const queued=(await staff.api("queue")).items.find(item=>item.orderId===pending.orderId);
+      assert.equal(queued.paymentIssue,"balance");
+      Array.from(window.document.querySelectorAll("button")).find(b=>b.textContent.includes("重新获取付款码")).click();
+    }
+    await until(()=>(hosted?el('[data-go="pay"]'):el("#qr svg path"))&&idle(),hosted?"hosted cashier button":"signed native QR");
+    if (hosted) assert.ok(!el("#qr svg"),"hosted checkout uses a button without QR");
     assert.ok(!el('[data-go="reported"]'));
     assert.ok(el('[data-go="pay"]'));
     const list=(await buyer.api("orders")).items;
@@ -178,8 +195,11 @@ async function scenario() {
     if (legacyOwner) assert.equal((await buyer.api("session")).user.email,"owner@example.invalid");
     assert.equal(list.length,1);
     const id=list[0].orderId;
-    await visitCashier(await buyer.api("status",{orderId:id,action:"read"}));
-    if(decodeQR) {
+    assert.deepEqual(paymentRequests,balance?[{orderId:id}]:[],"native retry uses the existing order only");
+    const firstStatus=await buyer.api("status",{orderId:id,action:"read"});
+    if (!hosted) assert.match(firstStatus.paymentUrl,/^https:\/\/qr\.alipay\.com\/fixture_[1-9][0-9]{31}$/,"native qrcode wins over the different payurl");
+    await visitCashier(firstStatus);
+    if(decodeQR && !hosted) {
       const svg=el("#qr svg");
       const modules=Array.from(svg.querySelector("path").getAttribute("d").matchAll(/M(\d+) (\d+)h1v1h-1z/g),m=>[Number(m[1]),Number(m[2])]);
       assert.ok(modules.length>0);
@@ -195,7 +215,7 @@ async function scenario() {
     assert.equal(list[0].fulfillment.claimState,"unpaid");
     assert.ok(!el('[data-go="claim"]'));
     assert.equal((await buyer.api("purchase",sent[0])).orderId,id);
-    assert.deepEqual(await request({op:"counts",id}),{events:{},orders:1,amount:"180.00"});
+    assert.deepEqual(await request({op:"counts",id}),{events:balance?{zpay_balance:1,zpay_retry:1}:{},orders:1,amount:"180.00"});
     await workbench.refresh();
     const before = notifications.length;
     for (const c of ["bad_signature","unsettled","wrong_amount"]) {
@@ -244,7 +264,7 @@ async function scenario() {
     }
     await callback(payment.query,true);
     assert.equal(await stage(),"done");
-    assert.deepEqual(await request({op:"counts",id}),{orders:1,amount:"180.00",events:{payment_verified:1,auto_submit:1,confirmed:1,done:1}});
+    assert.deepEqual(await request({op:"counts",id}),{orders:1,amount:"180.00",events:{...(balance?{zpay_balance:1,zpay_retry:1}:{}),payment_verified:1,auto_submit:1,confirmed:1,done:1}});
     const stale=await buyer.api("purchase",{...sent[0],requestId:randomUUID(),expectedPrice:150,selection:{...sent[0].selection,region:"default"}},409);
     assert.equal(stale.error,"price_changed");
     const fallback=await buyer.api("purchase",{...sent[0],requestId:randomUUID()},201);
@@ -272,7 +292,7 @@ async function scenario() {
     await callback(coachingPayment.query,true);
     assert.deepEqual(await request({op:"counts",id:coaching.orderId}),{orders:3,amount:"10.00",events:{payment_verified:1,confirmed:1,done:1}});
     assert.equal(await stage(),"done","coaching leaves the membership order unchanged");
-    console.log("Offline ZPAY "+(hosted?"hosted":"mapi")+" passed: customer/admin/actual staff; fee & region; loopback-only; invalid notices cannot start work; one settlement and alert under replay; automatic handoff without customer CDK; staff completion; missed notification; unrelated registration-help ¥10 without claim. QR decode: "+(decodeQR?"in-memory ZXing matched exact payment URL":"skipped (enable FRAMEAI_QR_DECODE or FRAMEAI_QR_READER)"));
+    console.log("Offline ZPAY "+(hosted?"hosted":"mapi")+" passed: customer/admin/actual staff; fee & region; loopback-only; invalid notices cannot start work; one settlement and alert under replay; automatic handoff without customer CDK; staff completion; missed notification; unrelated registration-help ¥10 without claim. QR decode: "+(hosted?"button-only hosted checkout":decodeQR?"in-memory ZXing matched exact payment URL":"skipped (enable FRAMEAI_QR_DECODE or FRAMEAI_QR_READER)"));
   } finally {
     workbench?.destroy();
     desk?.window.close();browser?.window.close();
