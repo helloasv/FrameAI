@@ -2,7 +2,7 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const { JSDOM } = require("jsdom");
+const { JSDOM, VirtualConsole } = require("jsdom");
 const read = (file) => fs.readFileSync(path.join(__dirname, file), "utf8");
 const shared = import(
   "data:text/javascript;base64," +
@@ -11,7 +11,11 @@ const shared = import(
 const id = "11111111-1111-4111-8111-111111111111";
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 async function fixture(t, mode = "alipay", extra = {}, offer = { fee: 6, minutes: 30, regions: [] }, email = "buyer@example.invalid") {
+  const navigations = [];
+  const virtualConsole = new VirtualConsole();
+  virtualConsole.on("jsdomError", (e) => navigations.push(e.message));
   const dom = new JSDOM(read("index.html"), {
+    virtualConsole,
     url: "https://frameai.invalid/?orders=1",
     runScripts: "outside-only",
     pretendToBeVisual: true,
@@ -86,7 +90,7 @@ async function fixture(t, mode = "alipay", extra = {}, offer = { fee: 6, minutes
         "const { titles, symbol, validStatus, stages, deliveryGuide } = window.__shared;\n",
       )
       .replace(
-        'import("./order-qr.js")',
+        /import\("\.\/order-qr\.js(?:\?v=[0-9a-f]{12})?"\)/,
         'Promise.resolve({ renderPaymentQR(node) { node.textContent = "Synthetic QR"; } })',
       ),
   );
@@ -104,6 +108,7 @@ async function fixture(t, mode = "alipay", extra = {}, offer = { fee: 6, minutes
     timers,
     calls,
     opened,
+    navigations,
     click,
     text: () => doc.querySelector("#membership").textContent,
   };
@@ -151,7 +156,8 @@ test("automatic creation, paid and failed refresh withdraw payment controls", as
   await f.click('[data-go="pay"]');
   assert.equal(f.opened.length, 0);
   assert.equal(f.doc.querySelector("#qr"), null);
-  assert.match(f.text(), /人工查账/);
+  assert.match(f.text(), /暂时无法读取付款状态/);
+  assert.doesNotMatch(f.text(), /待人工查账/);
 });
 
 test("missing checkout mode and legacy manual orders preserve reporting", async (t) => {
@@ -544,4 +550,84 @@ test("default fulfillment omits region copy while historical named non-ChatGPT o
   await f.click('[data-go="refresh"]');
   assert.match(f.text(), /美国 · 续费/);
   assert.ok(f.doc.querySelector('[data-go="claim"]'));
+});
+
+const hostedUrl = "https://ai.thelinkfx.com/api/zpay/pay/" + "a1".repeat(24);
+test("hosted cashier accepts only exact ZPAY waiting URLs and QR destinations", async (t) => {
+  const { validStatus } = await shared;
+  const { renderPaymentQR } = await import("data:text/javascript;base64," + Buffer.from(read("order-qr.js")).toString("base64"));
+  const f = await fixture(t, "zpay", { paymentMode: "zpay", paymentUrl: hostedUrl });
+  assert.equal(validStatus(f.state.status, id), true);
+  const node = f.doc.createElement("div");
+  renderPaymentQR(node, hostedUrl, "zpay");
+  assert.ok(node.querySelector("svg"));
+  const invalid = [hostedUrl + "\n", hostedUrl + "\r\n", hostedUrl + "?x=1", hostedUrl + "#x", hostedUrl + "/", hostedUrl.replace("a1", "A1"), hostedUrl.slice(0, -1), hostedUrl + "a", hostedUrl.replace("https:", "http:"), hostedUrl.replace("ai.thelinkfx.com", "ai.thelinkfx.com.evil.invalid"), hostedUrl.replace("/api/", "/other/"), hostedUrl.replace("/pay/", "/pay/%61")];
+  for (const paymentUrl of invalid) {
+    assert.equal(validStatus({ ...f.state.status, paymentUrl }, id), false, paymentUrl);
+    assert.throws(() => renderPaymentQR(node, paymentUrl, "zpay"), /Unsupported/);
+    assert.equal(node.children.length, 0);
+  }
+  for (const changed of [{paymentMode:"alipay"}, {paymentMode:undefined}, {paymentState:"review"}, {paymentState:undefined}, {stage:"cancelled"}, {stage:"paid"}])
+    assert.equal(validStatus({ ...f.state.status, ...changed }, id), false);
+  assert.throws(() => renderPaymentQR(node, hostedUrl, "alipay"), /Unsupported/);
+});
+
+test("owner hosted cashier rechecks before navigating and withdraws rejected or expired URLs", async (t) => {
+  const f = await fixture(t, "zpay", { paymentMode: "zpay", paymentUrl: hostedUrl });
+  await f.click("[data-order]");
+  assert.match(f.text(), /支付宝扫码付款/);
+  assert.equal(f.doc.querySelector('[data-go="pay"]').textContent, "打开支付宝收银台");
+  assert.equal(f.doc.querySelector("#qr").textContent, "Synthetic QR");
+  const before = f.calls.filter(c => c.url.endsWith("/status")).length;
+  await f.click('[data-go="pay"]');
+  assert.equal(f.calls.filter(c => c.url.endsWith("/status")).length, before + 1);
+  assert.equal(f.navigations.length, 1, "JSDOM captures the verified same-window navigation");
+  f.state.status = { ...f.state.status, paymentState: "review", paymentUrl: null };
+  await f.click('[data-go="pay"]');
+  assert.equal(f.navigations.length, 1);
+  assert.equal(f.doc.querySelector("#qr"), null);
+  assert.match(f.text(), /待人工查账/);
+  f.state.status = { ...f.state.status, paymentState: "waiting", paymentUrl: hostedUrl };
+  await f.click('[data-go="refresh"]');
+  f.state.status = { ...f.state.status, stage: "cancelled", paymentUrl: null };
+  await f.click('[data-go="pay"]');
+  assert.equal(f.navigations.length, 1);
+  assert.equal(f.doc.querySelector('[data-go="pay"]'), null);
+});
+
+test("hosted cashier transient read failures hide payment, retry and restore waiting state", async (t) => {
+  const f = await fixture(t, "zpay", { paymentMode: "zpay", paymentUrl: hostedUrl });
+  await f.click("[data-order]");
+  f.state.fail = true;
+  await f.click('[data-go="pay"]');
+  assert.equal(f.navigations.length, 0);
+  assert.equal(f.doc.querySelector("#qr"), null);
+  assert.equal(f.doc.querySelector('[data-go="pay"]'), null);
+  assert.match(f.text(), /暂时无法读取付款状态/);
+  assert.doesNotMatch(f.text(), /待人工查账/);
+  assert.ok([...f.timers.values()].some(({ ms }) => ms === 5000));
+  f.state.fail = false;
+  await f.click('[data-go="refresh"]');
+  assert.equal(f.doc.querySelector("#qr").textContent, "Synthetic QR");
+  f.state.status = { ...f.state.status, paymentUrl: hostedUrl + "?evil=1" };
+  await f.click('[data-go="pay"]');
+  assert.equal(f.navigations.length, 0);
+  assert.equal(f.doc.querySelector("#qr"), null);
+  assert.equal(f.doc.querySelector('[data-go="pay"]'), null);
+});
+
+test("legacy email lookup never renders the owner hosted cashier", async (t) => {
+  const f = await fixture(t, "zpay", { paymentMode: "zpay", paymentUrl: hostedUrl });
+  f.win.history.replaceState(null, "", "/#legacy");
+  f.win.dispatchEvent(new f.win.PopStateEvent("popstate"));
+  await tick();
+  const form = f.doc.querySelector("#legacy");
+  form.elements.namedItem("orderId").value = id;
+  form.elements.namedItem("email").value = "buyer@example.invalid";
+  form.dispatchEvent(new f.win.Event("submit", { bubbles: true, cancelable: true }));
+  await tick();
+  await tick();
+  assert.equal(f.doc.querySelector("#qr"), null);
+  assert.equal(f.doc.querySelector('[data-go="pay"]'), null);
+  assert.equal(f.navigations.length, 0);
 });

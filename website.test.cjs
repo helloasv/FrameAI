@@ -18,6 +18,8 @@ try {
   fs.writeFileSync(path.join(fixture, "index.html"), original);
   fs.writeFileSync(path.join(fixture, "styles.css"), "body {\r\n}\r\n");
   fs.writeFileSync(path.join(fixture, "store.js"), "export {};\r\n");
+  fs.writeFileSync(path.join(fixture, "app.js"), "export {};\r\n");
+  fs.writeFileSync(path.join(fixture, "order-qr.js"), "export {};\r\n");
   assert.equal(syncAssetVersions(fixture), true);
   const expected = original
     .replace('href="styles.css"', `href="styles.css?v=${assetVersion("body {\n}\n")}"`)
@@ -32,6 +34,17 @@ try {
     fs.readFileSync(path.join(fixture, "index.html"), "utf8"),
     expected.replace(assetVersion("export {};\n"), assetVersion("export {};\n// changed\n")),
   );
+  fs.writeFileSync(path.join(fixture, "app.js"), 'export const qr = () => import("./order-qr.js");\r\n');
+  fs.writeFileSync(path.join(fixture, "store.js"), 'import "./app.js"; import("./order-qr.js");\r\n');
+  assert.equal(syncAssetVersions(fixture), true);
+  const graphBefore = fs.readFileSync(path.join(fixture, "index.html"), "utf8");
+  fs.appendFileSync(path.join(fixture, "order-qr.js"), "// changed\n");
+  assert.equal(syncAssetVersions(fixture), true, "leaf changes update the import graph and entry");
+  for (const file of ["app.js", "store.js"])
+    assert.ok(fs.readFileSync(path.join(fixture, file), "utf8").includes(
+      `./order-qr.js?v=${assetVersion(fs.readFileSync(path.join(fixture, "order-qr.js"), "utf8"))}`));
+  assert.notEqual(fs.readFileSync(path.join(fixture, "index.html"), "utf8"), graphBefore);
+  assert.equal(syncAssetVersions(fixture), false, "nested import versioning is idempotent");
   const missingScript = original.replace('src="/store.js"', 'src="/other.js"');
   fs.writeFileSync(path.join(fixture, "index.html"), missingScript);
   assert.throws(() => syncAssetVersions(fixture), /Expected one src reference/);
@@ -156,7 +169,9 @@ try {
       document.querySelector(`script[src="/store.js?v=${assetVersion(read("store.js"))}"]`).type,
       "module",
     );
-    assert.match(read("store.js"), /from ["'].\/app\.js["']/);
+    assert.ok(read("store.js").includes(`from "./app.js?v=${assetVersion(read("app.js"))}"`));
+    for (const file of ["app.js", "store.js"])
+      assert.ok(read(file).includes(`./order-qr.js?v=${assetVersion(read("order-qr.js"))}`));
     assert.ok(document.querySelector(`link[href="styles.css?v=${assetVersion(read("styles.css"))}"]`));
     assert.ok(document.querySelector('a[data-go="orders"]'));
     assert.ok(document.querySelector('[data-go="contact"]'));
