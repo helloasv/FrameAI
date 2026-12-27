@@ -127,6 +127,18 @@ async function scenario() {
     desk.window.Notification=class {static permission="granted"; constructor(title,data){notifications.push([title,data.body]);}};
     const {mountAdmin}=await import(pathToFileURL(join(__dirname,"admin.js")).href);
     const admin=q=>desk.window.document.querySelector(q);
+    function assertDeskPaymentBoundary(eligible = false) {
+      assert.equal(admin('#ops-desk [data-op="recheck"], #ops-desk #paid-form, #ops-desk #paylink-form, #ops-desk #quote-form'), null, "recharge desk has no payment controls");
+      assert.equal(admin('#ops-demo-toggle, #ops-reset, #queue-demo-toggle, .ops-demo'), null, "employee workspace has no rehearsal controls");
+      assert.equal(admin('#ops-desk [data-lane="waiting"]'), null, "unpaid work has no recharge lane");
+      assert.doesNotMatch(admin('#ops-desk').textContent, /演练|模拟订单|向支付宝查单|等待客户付款|等待顾客付款/);
+      assert.doesNotMatch(admin('#ops-desk .ops-steps')?.textContent || '', /收款|付款|查款/);
+      assert.equal(desk.window.document.querySelectorAll('#ops-desk .ops-row').length, eligible ? 1 : 0, "only confirmed paid and claimed work enters recharge desk");
+      if (!eligible) {
+        assert.equal(admin('#ops-ticket').dataset.state, 'empty');
+        assert.equal(admin('#ops-ticket [data-op]'), null, "unsettled payment cannot expose a recharge operation");
+      }
+    }
     workbench=mountAdmin(admin("#admin"),{fetch:owner.fetch});
     await workbench.ready;
     await until(()=>admin('#offer-form [name="service"]')?.value==='chatgpt-plus',"load admin offers");
@@ -147,6 +159,7 @@ async function scenario() {
     await workbench.ready;
     assert.equal(admin("#settings").hidden,true,"actual staff cannot edit admin settings");
     assert.equal(admin("#ops-desk").hidden,false,"recharge console is the default staff workspace");
+    assertDeskPaymentBoundary();
     browser=new JSDOM(html("index.html"),{url:origin+"/?service=chatgpt-plus#catalog",pretendToBeVisual:true});
     const {window}=browser;
     window.fetch=buyer.fetch;
@@ -190,6 +203,8 @@ async function scenario() {
       assert.equal(status.canRequestQr,true);
       const queued=(await staff.api("queue")).items.find(item=>item.orderId===pending.orderId);
       assert.equal(queued.paymentIssue,"balance");
+      await workbench.refresh();
+      assertDeskPaymentBoundary();
       Array.from(window.document.querySelectorAll("button")).find(b=>b.textContent.includes("重新获取付款码")).click();
     }
     await until(()=>(hosted?el('[data-go="pay"]'):el("#qr svg path"))&&idle(),hosted?"hosted cashier button":"signed native QR");
@@ -228,12 +243,14 @@ async function scenario() {
     assert.equal((await buyer.api("purchase",sent[0])).orderId,id);
     assert.deepEqual(await request({op:"counts",id}),{events:balance?{zpay_balance:1,zpay_retry:1}:{},orders:1,amount:"180.00"});
     await workbench.refresh();
+    assertDeskPaymentBoundary();
     const before = notifications.length;
     for (const c of ["bad_signature","unsettled","wrong_amount"]) {
       await callback((await request({id,op:"event",case:c})).query,false);
       assert.equal(await stage(),"awaiting_payment");
       await workbench.refresh();
       assert.equal(notifications.length,before,"invalid notification never announces ready work");
+      assertDeskPaymentBoundary();
       const unpaid=(await staff.api("queue")).items.find(item=>item.orderId===id);
       assert.equal(unpaid.fulfillment.claimState,"unpaid");
       assert.notEqual(unpaid.stage,"paid");
@@ -245,6 +262,11 @@ async function scenario() {
     await workbench.refresh();
     assert.equal(notifications.length,before+1);
     await until(()=>admin('#ops-ticket[data-state="paid"]'),"automatically select the first actionable paid order");
+    assertDeskPaymentBoundary(true);
+    const eligible=(await staff.api("queue")).items.find(item=>item.orderId===id);
+    assert.equal(eligible.paymentMode,"zpay");
+    assert.equal(eligible.paymentState,"paid");
+    assert.equal(eligible.fulfillment.claimState,"claimed");
     admin('[aria-label="查看订单 '+id+'"]').click();
     const merchantOrder = (await staff.api("queue")).items[0].merchantOrder;
     assert.match(merchantOrder,/^[1-9][0-9]{31}$/);

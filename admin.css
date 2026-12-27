@@ -52,15 +52,14 @@
 
 /* Collection and fulfillment queue remains available with an empty order list. */
 .recharge-queue{margin-bottom:20px;border-color:#b6dada;background:linear-gradient(115deg,#f5fcfb,#fff 70%)}
-.queue-heading,.queue-demo-heading{display:flex;align-items:center;justify-content:space-between;gap:16px}
+.queue-heading{display:flex;align-items:center;justify-content:space-between;gap:16px}
 .queue-heading h2{margin-bottom:5px;font-size:20px;letter-spacing:-.3px}.queue-heading .note{margin-bottom:0}.queue-heading>button{flex-shrink:0;font-size:13px;color:var(--accent);background:#fff}
 .queue-filters{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-top:18px}
 .queue-filters>button{display:flex;min-width:0;flex-direction:column;align-items:flex-start;gap:6px;padding:14px 16px;text-align:left;background:#fff;border:1px solid #d3e5e6;border-radius:11px;transition:background .15s,border-color .15s}
 .queue-filters>button:hover{background:#edf8f7;border-color:#7fbcbe}.queue-filters>button[aria-pressed=true]{background:#e7f6f3;border-color:#087f88;box-shadow:inset 0 0 0 1px #087f88}
 .queue-filters span{font-size:13px;font-weight:650}.queue-filters strong{color:#087c80;font-size:25px;line-height:1.25;font-variant-numeric:tabular-nums;letter-spacing:-.5px}.queue-filters small{font-size:11px;color:var(--muted);font-weight:400;line-height:1.5}
-.queue-hint{margin:12px 0 0;font-size:12px}.queue-demo{margin-top:18px;padding:18px;border:1px dashed #91c4c4;border-radius:10px;background:#fff}.queue-demo-heading{justify-content:flex-start;flex-wrap:wrap;margin-bottom:8px}.queue-demo-heading strong{font-size:14px}.queue-demo .note{margin-bottom:12px}.queue-demo-steps{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:0 0 14px;padding:0;list-style:none;counter-reset:demo}
-.queue-demo-steps li{counter-increment:demo;border-top:3px solid #e2ecee;padding-top:9px;color:var(--muted);font-size:12px;line-height:1.6}.queue-demo-steps li:before{content:counter(demo) ' · ';font-variant-numeric:tabular-nums}.queue-demo-steps .complete{border-color:#087f88;color:#087f88}.queue-demo-steps [aria-current=step]{border-color:#73c8cd;color:#18354b;font-weight:650}#queue-demo-status{font-size:13px;margin-bottom:12px}.queue-demo .tools button{font-size:13px}
-@media(max-width:780px){.recharge-queue{margin-bottom:16px}.queue-filters{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.queue-filters>button{padding:12px}.queue-filters strong{font-size:23px}.queue-heading{align-items:flex-start;gap:10px}.queue-heading h2{font-size:19px}.queue-heading>button{padding:9px 11px}.queue-demo{padding:14px}.queue-demo-steps{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.queue-hint{margin:12px 0 0;font-size:12px}
+@media(max-width:780px){.recharge-queue{margin-bottom:16px}.queue-filters{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.queue-filters>button{padding:12px}.queue-filters strong{font-size:23px}.queue-heading{align-items:flex-start;gap:10px}.queue-heading h2{font-size:19px}.queue-heading>button{padding:9px 11px}}
 
 /* Operator desk: view rules are scoped so the sign-in and legacy forms keep working. */
 body:has(#admin[data-view]) {
@@ -146,9 +145,9 @@ body:has(#admin[data-view]) .topbar {
 .ops-toolbar small { color: var(--muted); font-size: 11px; }
 .ops-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .ops-tools button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; padding: 9px 13px; }
-.ops-demo { display: flex; align-items: center; gap: 12px; padding: 12px 16px; margin-bottom: 16px; border: 1px solid #cbded0; border-radius: 9px; background: #eaf3eb; font-size: 12px; }
-.ops-demo > span { flex: 1; color: #65836c; line-height: 1.6; }
-.ops-demo > button { padding: 6px 10px; background: #f8fcf6; }
+
+
+
 .ops-layout { display: grid; grid-template-columns: 370px minmax(0, 1fr); min-height: 610px; background: #fdfefb; border: 1px solid #dce5dd; border-radius: 12px; box-shadow: 0 4px 20px #294b3710, 0 1px 2px #294b3705; overflow: hidden; }
 .ops-rail { display: flex; flex-direction: column; min-width: 0; background: #fbfcf9; border-right: 1px solid #e3e9e2; }
 .ops-find { padding: 18px 18px 12px; }
@@ -188,7 +187,7 @@ body:has(#admin[data-view]) .topbar {
 .ops-product h2 { margin: 0 0 7px; font-size: 21px; font-weight: 650; letter-spacing: -.6px; line-height: 1.4; }
 .ops-product p { margin: 0; color: #8b988d; font-size: 11px; }
 .ops-product > strong { margin-left: auto; font-size: 27px; font-weight: 650; letter-spacing: -1px; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.ops-steps { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 7px; list-style: none; padding: 0; margin: 0 0 27px; counter-reset: ops-step; }
+.ops-steps { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 7px; list-style: none; padding: 0; margin: 0 0 27px; counter-reset: ops-step; }
 .ops-steps li { position: relative; counter-increment: ops-step; padding-top: 12px; border-top: 3px solid #edf0e9; color: #a2ada1; font-size: 11px; line-height: 1.6; }
 .ops-steps li::before { content: counter(ops-step) " · "; font-variant-numeric: tabular-nums; }
 .ops-steps li.done { border-color: #7da487; color: #678d6f; }
@@ -275,8 +274,8 @@ body:has(#admin[data-view]) .topbar {
   .ops-ticket { padding: 22px; }
   .ops-product { padding: 22px 0; }
   .ops-product > img { width: 46px; height: 46px; border-radius: 11px; }
-  .ops-demo { flex-wrap: wrap; gap: 8px; }
-  .ops-demo > span { flex-basis: calc(100% - 80px); }
+
+
   .ops-empty { min-height: 290px; }
 }
 @media (max-width: 420px) {
@@ -295,3 +294,12 @@ body:has(#admin[data-view]) .topbar {
 @media (prefers-reduced-motion: reduce) {
   #ops-desk button { transition: none; }
 }
+
+#ops-desk.ops-clear :is(.ops-rail,.ops-toolbar) { display: none; }
+#ops-desk.ops-clear .ops-layout { grid-template-columns: minmax(0,1fr); min-height: 0; }
+#ops-desk.ops-clear .ops-empty { min-height: min(42vh, 330px); }
+.manual-ticket { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 12px; overflow-wrap: anywhere; }
+.manual-ticket > .ops-line, .manual-ticket .ops-more { margin-top: 14px; }
+.manual-ticket .ops-action { margin-top: 10px; padding: 14px; }
+.manual-ticket .ops-tools { margin-top: 12px; }
+.manual-ticket .ops-product, .manual-ticket .ops-steps { display: none; }
