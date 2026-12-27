@@ -1,11 +1,48 @@
 const assert = require("node:assert/strict");
+const { createHash } = require("node:crypto");
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const { JSDOM } = require("jsdom");
+const { syncAssetVersions } = require("./version-assets.cjs");
 
 const read = (name) => fs.readFileSync(path.join(__dirname, name), "utf8");
 const moduleUri = (source) =>
   "data:text/javascript;base64," + Buffer.from(source).toString("base64");
+const assetVersion = (source) =>
+  createHash("sha256").update(source.replace(/\r\n/g, "\n")).digest("hex").slice(0, 12);
+
+const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "frameai-asset-versions-"));
+try {
+  const original = '<!doctype html>\r\n<link href="styles.css">\r\n<script src="/store.js"></script>\r\n<script src="./app.js"></script>\r\n';
+  fs.writeFileSync(path.join(fixture, "index.html"), original);
+  fs.writeFileSync(path.join(fixture, "styles.css"), "body {\r\n}\r\n");
+  fs.writeFileSync(path.join(fixture, "store.js"), "export {};\r\n");
+  assert.equal(syncAssetVersions(fixture), true);
+  const expected = original
+    .replace('href="styles.css"', `href="styles.css?v=${assetVersion("body {\n}\n")}"`)
+    .replace('src="/store.js"', `src="/store.js?v=${assetVersion("export {};\n")}"`);
+  assert.equal(fs.readFileSync(path.join(fixture, "index.html"), "utf8"), expected);
+  assert.equal(syncAssetVersions(fixture), false, "versioning is idempotent");
+  fs.writeFileSync(path.join(fixture, "store.js"), "export {};\n");
+  assert.equal(syncAssetVersions(fixture), false, "CRLF and LF assets use the same version");
+  fs.appendFileSync(path.join(fixture, "store.js"), "// changed\n");
+  assert.equal(syncAssetVersions(fixture), true, "asset changes refresh existing versions");
+  assert.equal(
+    fs.readFileSync(path.join(fixture, "index.html"), "utf8"),
+    expected.replace(assetVersion("export {};\n"), assetVersion("export {};\n// changed\n")),
+  );
+  const missingScript = original.replace('src="/store.js"', 'src="/other.js"');
+  fs.writeFileSync(path.join(fixture, "index.html"), missingScript);
+  assert.throws(() => syncAssetVersions(fixture), /Expected one src reference/);
+  assert.equal(
+    fs.readFileSync(path.join(fixture, "index.html"), "utf8"),
+    missingScript,
+    "missing references fail without partially writing index.html",
+  );
+} finally {
+  fs.rmSync(fixture, { recursive: true, force: true });
+}
 
 (async () => {
   const html = read("index.html");
@@ -116,11 +153,11 @@ const moduleUri = (source) =>
       assert.ok(fs.statSync(path.join(__dirname, file)).isFile(), file);
     }
     assert.equal(
-      document.querySelector('script[src="/store.js"]').type,
+      document.querySelector(`script[src="/store.js?v=${assetVersion(read("store.js"))}"]`).type,
       "module",
     );
     assert.match(read("store.js"), /from ["'].\/app\.js["']/);
-    assert.ok(document.querySelector('link[href="styles.css"]'));
+    assert.ok(document.querySelector(`link[href="styles.css?v=${assetVersion(read("styles.css"))}"]`));
     assert.ok(document.querySelector('a[data-go="orders"]'));
     assert.ok(document.querySelector('[data-go="contact"]'));
     assert.equal(document.querySelector('script[src="booking.js"]'), null);

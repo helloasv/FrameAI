@@ -449,7 +449,29 @@ select:focus {
   color: var(--muted);
   font-weight: 400;
 }
-#contact-note { margin: 0; font-weight: 400; line-height: 1.5; }
+#purchase { grid-template-columns: minmax(0, 1fr); }
+#purchase .purchase-summary {
+  margin: 0;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+}
+#purchase .checkout-help, #purchase .terms-check { margin: 0; }
+.email-title { align-self: start; }
+.email-title label { line-height: 46px; cursor: text; }
+.email-entry { min-width: 0; text-align: left; }
+#checkout-email {
+  display: block;
+  min-height: 46px;
+  border-color: #87aaa6;
+  background: #f7fbfa;
+}
+#checkout-email:focus { border-color: var(--teal); background: var(--paper); }
+#contact-note { display: block; margin: 6px 0 0; font-weight: 400; line-height: 1.5; }
+@media (max-width: 460px) {
+  .email-title, .email-entry { grid-column: 1 / -1; }
+  .email-title label { line-height: 1.5; }
+  .email-entry { margin-top: -8px; }
+}
 input[type="checkbox"] {
   accent-color: var(--teal);
   margin: 3px 2px 0 0;

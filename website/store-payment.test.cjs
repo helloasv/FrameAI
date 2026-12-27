@@ -202,6 +202,13 @@ test("first checkout can bind a missing email and retry a lost receipt without c
   const contact = f.doc.querySelector("#purchase [name=contactEmail]");
   const purchases = () => f.calls.filter(c => c.url.endsWith("/purchase"));
   assert.ok(contact.required);
+  assert.ok(contact.matches(".purchase-summary dd input[type=email]"));
+  assert.equal(contact.closest("dd").previousElementSibling.querySelector("label").control, contact);
+  assert.equal(contact.disabled || contact.readOnly || !!contact.closest("[hidden], [inert]"), false);
+  contact.focus();
+  assert.equal(f.doc.activeElement, contact);
+  assert.equal(contact.form, f.doc.querySelector("#purchase"));
+  assert.equal(contact.placeholder, "请输入联系邮箱");
   assert.match(f.text(), /保存为此账号的联系邮箱/);
   await submitPurchase(f);
   assert.equal(purchases().length, 0);

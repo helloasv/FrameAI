@@ -423,14 +423,21 @@ function confirmPage() {
   return `<section class="paper narrow receipt">${act("detail", "‹　商品详情")}<h1>确认订单</h1>
   <div class="line">${artwork(sku, true)}<strong>${webTitles.get(sku)}</strong><b>${money(selectedPrice())}</b></div>
   ${breakdown()}${selection() ? `<div class="selection-summary">${selectionLabel(region, purpose)}</div>` : ""}
-  <dl><dt>内容</dt><dd>${intent(sku)} · ${unit(sku)}</dd>${email ? `<dt>联系邮箱</dt><dd>${esc(email)}</dd>` : ""}<dt>付款</dt><dd>${automatic ? "下单后扫码支付" : "客服确认后，支付宝支付"}</dd></dl>
-  <p>${automatic ? "支付宝到账后自动核对，无需上报。" : "提交订单不会扣款。"}${termsFor(sku).receive}</p>
+  <form id="purchase" method="post">
+  <dl class="purchase-summary">
+    <dt>内容</dt><dd>${intent(sku)} · ${unit(sku)}</dd>
+    ${email ? `<dt>联系邮箱</dt><dd>${esc(email)}</dd>` :
+      `<dt class="email-title"><label for="checkout-email">联系邮箱</label></dt>
+       <dd class="email-entry">
+         <input id="checkout-email" type="email" name="contactEmail" autocomplete="email" inputmode="email" autocapitalize="none" spellcheck="false" maxlength="254" placeholder="请输入联系邮箱" aria-describedby="contact-note" required>
+         <small id="contact-note" class="hint">用于接收客服回复。下单后保存，下次无需再填。</small>
+       </dd>`}
+    <dt>付款</dt><dd>${automatic ? "下单后扫码支付" : "客服确认后，支付宝支付"}</dd>
+  </dl>
+  <p class="checkout-help">${automatic ? "支付宝到账后自动核对，无需上报。" : "提交订单不会扣款。"}${termsFor(sku).receive}</p>
   <details class="terms-check"><summary>服务范围与售后</summary><p>${termsFor(sku).scope}</p>
   <p>${termsFor(sku).risk}</p><p>如未到账、重复付款或交付有误，在原订单点「请求客服」。我们会核实并纠正差错，无法履约时核实退款。</p></details>
-  <form id="purchase" method="post">
-  ${email ? "" : `<label>联系邮箱<input type="email" name="contactEmail" autocomplete="email" maxlength="254" placeholder="用于接收客服回复" aria-describedby="contact-note" required>
-    <small id="contact-note" class="hint">下单成功后保存为此账号的联系邮箱，下次无需再填。</small></label>`}
-  <label class="check"><input type="checkbox" name="consent" required>我已核对商品与价格，${email ? "" : "同意保存联系邮箱，"}同意保留订单信息 30 天。</label>
+  <label class="check"><input type="checkbox" name="consent" required>我已核对商品与价格，${email ? "" : "同意将邮箱保存为此账号的联系邮箱，并"}同意保留订单信息 30 天。</label>
   <button class="btn wide">${selectedPrice() === null ? "申请报价" : automatic ? "提交并获取付款码" : "提交订单"}　→</button></form>
   <div class="minor">${act("contact", "咨询客服")}${act("help", "购买与售后")}</div></section>`;
 }
