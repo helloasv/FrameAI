@@ -30,8 +30,8 @@ const stages = {
 const money = (n) => (n === null ? "询价" : "¥" + n.toLocaleString("zh-CN"));
 const terminal = (o) => ["done", "cancelled", "legacy_done"].includes(o.stage);
 const regions = new Map([
-  ["US", "美国"],
   ["PH", "菲律宾"],
+  ["US", "美国"],
   ["CL", "智利"],
   ["JP", "日本"],
   ["EG", "埃及"],
@@ -39,6 +39,7 @@ const regions = new Map([
   ["MX", "墨西哥"],
   ["SE", "瑞典"],
 ]);
+const hasRegionalPrices = (item) => item.id.startsWith("chatgpt-");
 const purposes = { open: "开通", upgrade: "升级", renew: "续费" };
 const automatic = (o) => ["alipay", "zpay"].includes(o.paymentMode);
 const provider = (o) => (o.paymentMode === "zpay" ? "ZPAY 支付宝" : "支付宝");
@@ -225,7 +226,7 @@ export function mountAdmin(root, options = {}) {
     q("h1").textContent = mode === "register" ? "首次使用，凭邀请开通" : "登录工作台";
     q("#auth-help").textContent = mode === "register"
       ? "填写邀请并设置自己的用户名和密码，开通后即可登录。"
-      : "使用已开通的工作人员账号。首次使用请选「凭邀请开通」。";
+      : "管理员和客服使用已开通的用户名、密码登录，可重复使用，无需再次填写邀请码。新客服凭邀请首次开通。";
     q("#register-fields").hidden = mode !== "register";
     for (const input of q("#register-fields").querySelectorAll("input")) {
       input.required = mode === "register";
@@ -294,7 +295,7 @@ export function mountAdmin(root, options = {}) {
       renderIdentity();
       return;
     }
-    root.innerHTML = `<section class="intro"><div><h1>订单工作台</h1><p class="muted">核对收款，及时人工充值与交付。</p></div><div class="tools"><button id="notifications">开启系统提醒</button><button id="refresh">刷新订单</button></div></section><div id="message" class="notice" role="status" hidden></div><div id="alerts" class="notice" role="status" hidden></div><p class="note" id="poll-note">请保留此页面。每 15 秒检查新订单、客服请求与付款上报；页面关闭后不会通知。</p><div class="workspace"><section class="panel"><div class="filters"><input id="search" type="search" aria-label="搜索订单" placeholder="搜索订单号、商品或邮箱"><select id="filter" aria-label="订单筛选"><option value="todo">全部待办</option><option value="reported">付款待核对</option><option value="support">客服请求</option><option value="pending">待确认</option><option value="paid">已收款 · 待充值</option><option value="processing">办理中</option><option value="all">全部历史</option></select></div><div class="table-wrap"><table><thead><tr><th>订单 / 商品</th><th>进度</th><th>创建时间</th><th>金额</th></tr></thead><tbody id="orders"></tbody></table></div><p id="empty" class="empty" hidden>这里暂时没有订单。</p><p id="count" class="count"></p></section><aside id="detail" class="panel detail" aria-label="订单详情"><p class="empty">选择一笔订单查看详情</p></aside></div><details id="settings" class="panel settings" hidden><summary>管理设置</summary><div class="settings-grid"><form id="price-form"><h3>未来订单价格</h3><label>商品<select name="service"></select></label><label>默认含费总价（元）<input name="price" type="number" min="1" step="1" placeholder="留空恢复询价"></label><p id="current-price" class="note"></p><button type="submit">保存价格</button></form><form id="contact-form"><h3>全局人工联系方式</h3><label>客服微信<input name="wechat" maxlength="64" autocomplete="off"></label><label>客服邮箱<input name="email" type="email" maxlength="254"></label><p class="note">允许留空。客户可在订单页查看。</p><button type="submit">保存联系方式</button></form><form id="invite-form"><h3>邀请客服</h3><p class="note">生成后通过可信渠道私下交给同事。请勿公开邀请码。</p><button type="submit">生成客服邀请码</button><output id="invite-result"></output></form></div></details><dialog class="confirmation" aria-labelledby="confirm-title"><h2 id="confirm-title">确认操作</h2><p id="confirm-copy"></p><div class="tools"><button id="confirm-cancel">返回检查</button><button id="confirm-yes" class="primary">确认执行</button></div></dialog>`;
+    root.innerHTML = `<section class="intro"><div><h1>订单工作台</h1><p class="muted">核对收款，及时人工充值与交付。</p></div><div class="tools"><button id="notifications">开启系统提醒</button><button id="refresh">刷新订单</button></div></section><div id="message" class="notice" role="status" hidden></div><div id="alerts" class="notice" role="status" hidden></div><p class="note" id="poll-note">请保留此页面。每 15 秒检查新订单、客服请求与付款上报；页面关闭后不会通知。</p><div class="workspace"><section class="panel"><div class="filters"><input id="search" type="search" aria-label="搜索订单" placeholder="搜索订单号、商品或邮箱"><select id="filter" aria-label="订单筛选"><option value="todo">全部待办</option><option value="reported">付款待核对</option><option value="support">客服请求</option><option value="pending">待确认</option><option value="paid">已收款 · 待充值</option><option value="processing">办理中</option><option value="all">全部历史</option></select></div><div class="table-wrap"><table><thead><tr><th>订单 / 商品</th><th>进度</th><th>创建时间</th><th>金额</th></tr></thead><tbody id="orders"></tbody></table></div><p id="empty" class="empty" hidden>这里暂时没有订单。</p><p id="count" class="count"></p></section><aside id="detail" class="panel detail" aria-label="订单详情"><p class="empty">选择一笔订单查看详情</p></aside></div><details id="settings" class="panel settings" hidden><summary>管理设置</summary><div class="settings-grid"><form id="price-form"><h3>未来订单价格</h3><label>商品<select name="service"></select></label><label>含费总价（元）<input name="price" type="number" min="1" step="1" placeholder="留空恢复询价"></label><p id="current-price" class="note"></p><button type="submit">保存价格</button></form><form id="contact-form"><h3>全局人工联系方式</h3><label>客服微信<input name="wechat" maxlength="64" autocomplete="off"></label><label>客服邮箱<input name="email" type="email" maxlength="254"></label><p class="note">允许留空。客户可在订单页查看。</p><button type="submit">保存联系方式</button></form><form id="invite-form"><h3>邀请客服</h3><p class="note">生成后通过可信渠道私下交给同事。请勿公开邀请码。</p><button type="submit">生成客服邀请码</button><output id="invite-result"></output></form></div></details><dialog class="confirmation" aria-labelledby="confirm-title"><h2 id="confirm-title">确认操作</h2><p id="confirm-copy"></p><div class="tools"><button id="confirm-cancel">返回检查</button><button id="confirm-yes" class="primary">确认执行</button></div></dialog>`;
     q(".intro .muted").textContent = ["alipay", "zpay"].includes(
       data.checkoutMode,
     )
@@ -1014,9 +1015,12 @@ export function mountAdmin(root, options = {}) {
     if (!item?.offer) return;
     form.elements.fee.value = item.offer.fee;
     form.elements.minutes.value = item.offer.minutes;
-    for (const code of regions.keys())
-      form.elements["region-" + code].value =
-        item.offer.regions.find((r) => r.region === code)?.price ?? "";
+    const regional = hasRegionalPrices(item);
+    q("#offer-region-settings").replaceChildren();
+    q("#offer-help").textContent = regional
+      ? "每个商品单独设置服务费，0 表示不收服务费。默认和地区售价均为含费总价，不会另加费用。已有订单保留原快照。"
+      : "此商品只有一个含费总价。在「未来订单价格」修改总价；此处仅设置已包含的服务费与内部跟进参考。修改服务费不改变总价，已有订单保留原快照。";
+    if (regional) setupRegionFields(form, item);
     previewOffer();
   }
   function previewOffer() {
@@ -1027,7 +1031,8 @@ export function mountAdmin(root, options = {}) {
     if (!item) return;
     const fee = Number(form.elements.fee.value);
     q("#offer-preview").textContent =
-      `默认总价：${item.price === null ? "询价" : breakdown(item.price, fee)}。修改服务费不会改变任何含费总价。`;
+      `${hasRegionalPrices(item) ? "默认总价" : "含费总价"}：${item.price === null ? "询价" : breakdown(item.price, fee)}。修改服务费不会改变任何含费总价。`;
+    if (!hasRegionalPrices(item)) return;
     for (const code of regions.keys()) {
       const value = form.elements["region-" + code].value;
       q("#offer-preview-" + code).textContent =
@@ -1039,8 +1044,15 @@ export function mountAdmin(root, options = {}) {
     form.id = "offer-form";
     form.hidden = true;
     form.innerHTML =
-      '<h3>会员办理设置</h3><p class="note">每个商品单独设置服务费，0 表示不收服务费。默认和地区售价均为含费总价，不会另加费用。已有订单保留原快照。</p><label>会员商品<select name="service"></select></label><div class="offer-fields"><label>服务费（元）<input name="fee" type="number" min="0" max="9999" step="1" required></label><label>内部跟进参考（分钟）<input name="minutes" type="number" min="1" max="10080" step="1" required></label></div><p id="offer-preview" class="note" aria-live="polite"></p><h3>地区含费总价</h3><p class="note">各地区总价独立保存，留空即关闭该地区。有地区报价时，官网只开放已填写的地区。全部留空后，官网使用默认总价或询价。桌面版也使用默认总价。在「未来订单价格」单独修改默认总价，不会联动地区价格。</p><button id="fill-region-prices" type="button">将当前默认总价填入全部地区</button><p class="note">此操作覆盖本页地区输入；核对后仍需保存并确认才生效。</p><div id="offer-regions" class="offer-regions"></div><button type="submit">保存办理设置</button>';
+      '<h3>会员办理设置</h3><p id="offer-help" class="note"></p><label>会员商品<select name="service"></select></label><div class="offer-fields"><label>服务费（元）<input name="fee" type="number" min="0" max="9999" step="1" required></label><label>内部跟进参考（分钟）<input name="minutes" type="number" min="1" max="10080" step="1" required></label></div><p id="offer-preview" class="note" aria-live="polite"></p><div id="offer-region-settings"></div><button type="submit">保存办理设置</button>';
     q(".settings-grid").append(form);
+    form.elements.service.addEventListener("change", fillOffer);
+    form.addEventListener("input", previewOffer);
+    form.addEventListener("submit", submitOffer);
+  }
+  function setupRegionFields(form, item) {
+    q("#offer-region-settings").innerHTML =
+      '<h3>地区含费总价</h3><p class="note">各地区总价独立保存，留空即关闭该地区。有地区报价时，官网只开放已填写的地区。全部留空后，官网使用默认总价或询价。桌面版也使用默认总价。在「未来订单价格」单独修改默认总价，不会联动地区价格。</p><button id="fill-region-prices" type="button">将当前默认总价填入全部地区</button><p class="note">此操作覆盖本页地区输入；核对后仍需保存并确认才生效。</p><div id="offer-regions" class="offer-regions"></div>';
     for (const [code, label] of regions) {
       const field = el("label", `${label}（${code}）`);
       const input = el("input");
@@ -1055,10 +1067,12 @@ export function mountAdmin(root, options = {}) {
       const preview = el("small", "", "note");
       preview.id = "offer-preview-" + code;
       field.append(input, preview);
+      input.value = item.offer.regions.find((r) => r.region === code)?.price ?? "";
       q("#offer-regions").append(field);
     }
     q("#fill-region-prices").addEventListener("click", () => {
       const item = catalog.find((item) => item.id === form.elements.service.value);
+      if (!item || !hasRegionalPrices(item)) return;
       if (!Number.isSafeInteger(item?.price) || item.price <= 0 || item.price > 100000) {
         message("请先设置有效的默认含费总价，再填入地区。", true);
         return;
@@ -1067,45 +1081,46 @@ export function mountAdmin(root, options = {}) {
       previewOffer();
       message("已填入全部地区，尚未保存。请核对价格后保存并确认。");
     });
-    form.elements.service.addEventListener("change", fillOffer);
-    form.addEventListener("input", previewOffer);
-    form.addEventListener("submit", (e) => {
-      e.preventDefault();
-      const item = catalog.find(
-        (item) => item.id === form.elements.service.value,
-      );
-      if (!item?.offer) return;
-      const fee = Number(form.elements.fee.value),
-        minutes = Number(form.elements.minutes.value);
-      const prices = [];
+  }
+  function submitOffer(e) {
+    e.preventDefault();
+    const form = e.currentTarget;
+    const item = catalog.find(
+      (item) => item.id === form.elements.service.value,
+    );
+    if (!item?.offer) return;
+    const fee = Number(form.elements.fee.value),
+      minutes = Number(form.elements.minutes.value);
+    const prices = [];
+    if (hasRegionalPrices(item)) {
       for (const code of regions.keys()) {
         const raw = form.elements["region-" + code].value;
         if (raw !== "") prices.push({ region: code, price: Number(raw) });
       }
-      if (
-        form.elements.fee.value === "" ||
-        form.elements.minutes.value === "" ||
-        !Number.isSafeInteger(fee) ||
-        fee < 0 ||
-        fee > 9999 ||
-        !Number.isSafeInteger(minutes) ||
-        minutes < 1 ||
-        minutes > 10080 ||
-        (item.price !== null && fee >= item.price) ||
-        prices.some((r) => !Number.isSafeInteger(r.price) || r.price <= fee || r.price > 100000)
-      ) {
-        message(
-          "请填写有效整数：服务费 0–9999 元，预计 1–10080 分钟；每个含费总价都必须大于服务费。",
-          true,
-        );
-        return;
-      }
-      confirm(
-        "offer",
-        { service: item.id, fee, minutes, regions: prices },
-        `确认保存 ${products.get(item.id)} 的办理设置？\n服务费 ${fee} 元；预计 ${minutes} 分钟。默认总价保持原值，留空地区将关闭。仅影响未来订单。`,
+    }
+    if (
+      form.elements.fee.value === "" ||
+      form.elements.minutes.value === "" ||
+      !Number.isSafeInteger(fee) ||
+      fee < 0 ||
+      fee > 9999 ||
+      !Number.isSafeInteger(minutes) ||
+      minutes < 1 ||
+      minutes > 10080 ||
+      (item.price !== null && fee >= item.price) ||
+      prices.some((r) => !Number.isSafeInteger(r.price) || r.price <= fee || r.price > 100000)
+    ) {
+      message(
+        "请填写有效整数：服务费 0–9999 元，预计 1–10080 分钟；每个含费总价都必须大于服务费。",
+        true,
       );
-    });
+      return;
+    }
+    confirm(
+      "offer",
+      { service: item.id, fee, minutes, regions: prices },
+      `确认保存 ${products.get(item.id)} 的办理设置？\n服务费 ${fee} 元；预计 ${minutes} 分钟。${hasRegionalPrices(item) ? "默认总价保持原值，留空地区将关闭。" : "含费总价保持原值；在「未来订单价格」修改总价。"}仅影响未来订单。`,
+    );
   }
   function setupMarginCalculator() {
     const panel = el("details");
@@ -1189,15 +1204,16 @@ export function mountAdmin(root, options = {}) {
                 Number.isSafeInteger(item.offer.minutes) &&
                 item.offer.minutes >= 1 &&
                 item.offer.minutes <= 10080 &&
-                Array.isArray(item.offer.regions) &&
-                new Set(item.offer.regions.map((r) => r.region)).size ===
-                  item.offer.regions.length &&
-                item.offer.regions.every(
-                  (r) =>
-                    regions.has(r.region) &&
-                    Number.isSafeInteger(r.price) &&
-                    r.price > item.offer.fee,
-                ))),
+                (!hasRegionalPrices(item) ||
+                  (Array.isArray(item.offer.regions) &&
+                    new Set(item.offer.regions.map((r) => r.region)).size ===
+                      item.offer.regions.length &&
+                    item.offer.regions.every(
+                      (r) =>
+                        regions.has(r.region) &&
+                        Number.isSafeInteger(r.price) &&
+                        r.price > item.offer.fee,
+                    ))))),
         )
       )
         throw new Error();

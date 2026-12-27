@@ -962,3 +962,75 @@ test("region totals can be filled explicitly without saving or changing the defa
   await f.click("#confirm-yes");
   assert.equal(f.calls.find((call) => call.url.endsWith("/offer")).body.regions.length, 8);
 });
+
+
+test("only ChatGPT offers render and submit regions, including after switching products", async (t) => {
+  const ids = ["claude-pro", "claude-max", "claude-ultra", "google-pro", "google-plus", "google-ultra-5x", "google-ultra-20x"];
+  const items = [
+    { id: "chatgpt-plus", price: 150, offer },
+    ...ids.map((id) => ({ id, price: 200, offer })),
+  ];
+  const f = await fixture(t, {
+    role: "admin",
+    queue: [order({ service: "claude-pro", price: 180, fulfillment: fulfillment() })],
+    handler: async (url) => url === "/api/catalog" ? { body: { items } } : undefined,
+  });
+  await tick();
+  await f.click(".order-open");
+  const historical = f.get("#detail dl").textContent;
+  assert.match(historical, /美国/);
+  assert.equal(f.get("#offer-regions input").name, "region-PH");
+  const select = f.get("#offer-form [name=service]");
+  for (const id of ids) {
+    select.value = id;
+    select.dispatchEvent(new f.win.Event("change", { bubbles: true }));
+    assert.equal(f.get("#offer-regions"), null, id);
+    assert.equal(f.get("#fill-region-prices"), null, id);
+    assert.equal(f.get('#offer-form [name^="region-"]'), null, id);
+    assert.doesNotMatch(f.get("#offer-form").textContent, /地区|标准价|默认/, id);
+    assert.match(f.get("#offer-help").textContent, /未来订单价格/);
+    assert.match(f.get("#offer-preview").textContent, /194 \+ 6 = 200/);
+    f.input("#offer-form [name=fee]", "8");
+    f.input("#offer-form [name=minutes]", "45");
+    await f.submit("#offer-form");
+    assert.doesNotMatch(f.get("#confirm-copy").textContent, /地区|标准价|默认/);
+    await f.click("#confirm-yes");
+    assert.deepEqual(f.calls.filter((c) => c.url.endsWith("/offer")).at(-1).body, {
+      service: id, fee: 8, minutes: 45, regions: [],
+    });
+    assert.equal(f.get("#detail dl").textContent, historical);
+  }
+  select.value = "chatgpt-plus";
+  select.dispatchEvent(new f.win.Event("change", { bubbles: true }));
+  assert.equal(f.get("#offer-regions").querySelectorAll("input").length, 8);
+  assert.equal(f.get("#offer-form [name=region-US]").value, "180");
+  await f.submit("#offer-form");
+  await f.click("#confirm-yes");
+  assert.deepEqual(f.calls.filter((c) => c.url.endsWith("/offer")).at(-1).body.regions, offer.regions);
+  assert.equal(f.calls.some((c) => c.url.endsWith("/price")), false);
+});
+
+test("stale non-ChatGPT regional fields do not prevent editing its single price offer", async (t) => {
+  const f = await fixture(t, {
+    role: "admin",
+    handler: async (url) => url === "/api/catalog" ? { body: { items: [
+      { id: "claude-pro", price: 200, offer: { fee: 6, minutes: 30, regions: [{ region: "obsolete", price: 1 }] } },
+    ] } } : undefined,
+  });
+  await tick();
+  assert.equal(f.get("#offer-form").hidden, false);
+  assert.equal(f.get("#offer-regions"), null);
+  await f.submit("#offer-form");
+  await f.click("#confirm-yes");
+  assert.deepEqual(f.calls.find((c) => c.url.endsWith("/offer")).body.regions, []);
+});
+
+test("owner profile accepts empty contact and normal login uses reusable credentials", async (t) => {
+  const f = await fixture(t, { role: "admin", session: { ...account("admin"), user: { username: "synthetic_owner", role: "admin", email: "" } } });
+  assert.match(f.get("#identity .profile").textContent, /工作邮箱未提供/);
+  await f.click("#identity button");
+  assert.match(f.get("#auth-help").textContent, /用户名、密码登录.*可重复使用/);
+  assert.equal(f.get("#register-fields").hidden, true);
+  await f.click('[data-mode="register"]');
+  assert.equal(f.get("#register-fields").hidden, false);
+});

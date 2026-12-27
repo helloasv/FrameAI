@@ -995,3 +995,6 @@ details a {
   .option-title { flex-wrap: wrap; gap: 4px; }
   .option-title span { width: 100%; }
 }
+
+.price-region { display: block; margin-top: 4px; font-size: 12px; font-weight: 460; color: var(--muted); line-height: 1.5; }
+.region-list .lowest-label { font-size: 11px; color: var(--teal); }
