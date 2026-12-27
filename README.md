@@ -2,6 +2,14 @@
 
 [首页](https://ai.thelinkfx.com/) · [全部商品](https://ai.thelinkfx.com/#catalog) · [订单](https://ai.thelinkfx.com/?orders=1) · [咨询](https://ai.thelinkfx.com/#contact) · [客服工作台](https://ai.thelinkfx.com/admin)
 
+## 本次更新
+
+16 款商品都增加了适用场景、服务范围、核对方法和售后说明。付款前可在确认页复核。未到账、重复收款、权益异常或交付有误时，在「我的订单」中打开原单并点「请求客服」。记录清理后可从「咨询客服」发起回访。
+
+会员详情的「没有账号？」可进入[新账号注册指导](https://ai.thelinkfx.com/?service=registration-help#catalog)。默认 ¥10，一次指导覆盖一个平台的一个个人账号，管理员可在未来订单价格里调整。注册 FrameAI 商城免费。指导单独计价，用户自己完成资料填写、验证和保管账号，客服通过下单邮箱约定指导。订单无需办理码，也不含第三方会员。
+
+ZPAY 支付宝可选指定通道。离线测试覆盖按单出码、签名验真和查单、重复通知、漏通知补查、客服提醒及人工交付。真实收款仍需单独配置和验证，默认人工收款。
+
 ## 买家
 
 首页按品牌展示十二款会员，并列出点数和指导服务。分区套餐显示可购地区最低总价及对应地区，点入后选择自己的账单地区即可查看实付金额。公开商品链接形如 `/?service=chatgpt-plus#catalog`，打开即可查看商品图、套餐、地区与价格。购买与售后说明在页脚。网站购买需要 FrameAI 用户名、独立密码和联系邮箱。用户可在付款前单独预约回访。微信与客服邮箱由商家统一设置。
@@ -28,7 +36,7 @@
 
 发布九项根目录文件和四张配图。根目录文件为 `index.html`、`styles.css`、`store.js`、`app.js`、`order-qr.js`、`logo.svg`、`admin.html`、`admin.css`、`admin.js`。请一并发布 `art/chatgpt.webp`、`art/claude.webp`、`art/google.webp` 和 `art/tools.webp`。保留二维码库许可。下载目录继续提供经过校验的 Windows 公测 5 及其对应源码，商城更新不更换客户端制品。
 
-先备份并升级[订单服务 v8](https://github.com/helloasv/FrameAI/tree/main/booking)，按示例单独将 /api/portal/price 的请求体限制调至 8 KB，再切换静态目录。HTTPS 同源 POST，保留浏览器 Cookie。历史 `booking.js` 只供兼容测试。不要发布数据库、测试、邀请码或运维脚本。
+先备份并升级[订单服务 v9](https://github.com/helloasv/FrameAI/tree/main/booking)，按示例单独将 /api/portal/price 的请求体限制调至 8 KB，确认带 X-FrameAI-Offers 头的目录有 16 款商品、桌面默认目录有 15 款，再切换静态目录。HTTPS 同源 POST，保留浏览器 Cookie。历史 `booking.js` 只供兼容测试。不要发布数据库、测试、邀请码或运维脚本。
 
 ```sh
 node website/website.test.cjs

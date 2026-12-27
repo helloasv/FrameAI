@@ -15,6 +15,7 @@ export const products = new Map([
   ["codex-credits", "Codex 点数 · 250 点"],
   ["install", "FrameAI 安装指导"],
   ["setup", "FrameAI 配置指导"],
+  ["registration-help", "新账号注册指导"],
 ]);
 const stages = {
   pending: "待确认",
@@ -65,6 +66,7 @@ const validFulfillment = (f, total) =>
       (Number.isSafeInteger(f.claimedAt) && f.claimedAt > 0)) &&
     (f.claimState !== "claimed" || f.claimedAt !== null));
 const needsRecharge = (o) => o.stage === "paid";
+const guidance = (o) => ["registration-help", "install", "setup"].includes(o.service);
 const stageLabel = (o) =>
   needsRecharge(o)
     ? o.fulfillment
@@ -73,7 +75,7 @@ const stageLabel = (o) =>
         : o.fulfillment.autoSubmit
           ? "已收款 · 待同步办理状态"
           : "已收款·待客户提交"
-      : "已收款 · 待充值"
+      : guidance(o) ? "已收款 · 待指导" : "已收款 · 待充值"
     : stages[o.stage];
 const paymentPattern = /^https:\/\/qr\.alipay\.com\/[A-Za-z0-9_-]{6,160}$/;
 const errors = {
@@ -340,7 +342,7 @@ export function mountAdmin(root, options = {}) {
       renderIdentity();
       return;
     }
-    root.innerHTML = `<section class="intro"><div><h1>订单工作台</h1><p class="muted">核对收款，及时人工充值与交付。</p></div><div class="tools"><button id="notifications">开启系统提醒</button><button id="refresh">刷新订单</button></div></section><div id="message" class="notice" role="status" hidden></div><div id="alerts" class="notice" role="status" hidden></div><p class="note" id="poll-note">请保留此页面。每 15 秒检查新订单、客服请求与付款上报；页面关闭后不会通知。</p><div class="workspace"><section class="panel"><div class="filters"><input id="search" type="search" aria-label="搜索订单" placeholder="搜索订单号、商品或邮箱"><select id="filter" aria-label="订单筛选"><option value="todo">全部待办</option><option value="reported">付款待核对</option><option value="support">客服请求</option><option value="pending">待确认</option><option value="paid">已收款 · 待充值</option><option value="processing">办理中</option><option value="all">全部历史</option></select></div><div class="table-wrap"><table><thead><tr><th>订单 / 商品</th><th>进度</th><th>创建时间</th><th>金额</th></tr></thead><tbody id="orders"></tbody></table></div><p id="empty" class="empty" hidden>这里暂时没有订单。</p><p id="count" class="count"></p></section><aside id="detail" class="panel detail" aria-label="订单详情"><p class="empty">选择一笔订单查看详情</p></aside></div><details id="settings" class="panel settings" hidden><summary>管理设置</summary><div class="settings-grid"><form id="price-form"><h3>未来订单价格</h3><label>商品<select name="service"></select></label><label>含费总价（元）<input name="price" type="number" min="1" step="1" placeholder="留空恢复询价"></label><p id="current-price" class="note"></p><button type="submit">保存价格</button></form><form id="contact-form"><h3>全局人工联系方式</h3><label>客服微信<input name="wechat" maxlength="64" autocomplete="off"></label><label>客服邮箱<input name="email" type="email" maxlength="254"></label><p class="note">允许留空。客户可在订单页查看。</p><button type="submit">保存联系方式</button></form><form id="invite-form"><h3>邀请客服</h3><p class="note">生成后通过可信渠道私下交给同事。请勿公开邀请码。</p><button type="submit">生成客服邀请码</button><output id="invite-result"></output></form></div></details><dialog class="confirmation" aria-labelledby="confirm-title"><h2 id="confirm-title">确认操作</h2><p id="confirm-copy"></p><div class="tools"><button id="confirm-cancel">返回检查</button><button id="confirm-yes" class="primary">确认执行</button></div></dialog>`;
+    root.innerHTML = `<section class="intro"><div><h1>订单工作台</h1><p class="muted">核对收款，及时人工充值与交付。</p></div><div class="tools"><button id="notifications">开启系统提醒</button><button id="refresh">刷新订单</button></div></section><div id="message" class="notice" role="status" hidden></div><div id="alerts" class="notice" role="status" hidden></div><p class="note" id="poll-note">请保留此页面。每 15 秒检查新订单、客服请求与付款上报；页面关闭后不会通知。</p><div class="workspace"><section class="panel"><div class="filters"><input id="search" type="search" aria-label="搜索订单" placeholder="搜索订单号、商品或邮箱"><select id="filter" aria-label="订单筛选"><option value="todo">全部待办</option><option value="reported">付款待核对</option><option value="support">客服请求</option><option value="pending">待确认</option><option value="paid">已收款 · 待办理</option><option value="processing">办理中</option><option value="all">全部历史</option></select></div><div class="table-wrap"><table><thead><tr><th>订单 / 商品</th><th>进度</th><th>创建时间</th><th>金额</th></tr></thead><tbody id="orders"></tbody></table></div><p id="empty" class="empty" hidden>这里暂时没有订单。</p><p id="count" class="count"></p></section><aside id="detail" class="panel detail" aria-label="订单详情"><p class="empty">选择一笔订单查看详情</p></aside></div><details id="settings" class="panel settings" hidden><summary>管理设置</summary><div class="settings-grid"><form id="price-form"><h3>未来订单价格</h3><label>商品<select name="service"></select></label><label>含费总价（元）<input name="price" type="number" min="1" step="1" placeholder="留空恢复询价"></label><p id="current-price" class="note"></p><button type="submit">保存价格</button></form><form id="contact-form"><h3>全局人工联系方式</h3><label>客服微信<input name="wechat" maxlength="64" autocomplete="off"></label><label>客服邮箱<input name="email" type="email" maxlength="254"></label><p class="note">允许留空。客户可在订单页查看。</p><button type="submit">保存联系方式</button></form><form id="invite-form"><h3>邀请客服</h3><p class="note">生成后通过可信渠道私下交给同事。请勿公开邀请码。</p><button type="submit">生成客服邀请码</button><output id="invite-result"></output></form></div></details><dialog class="confirmation" aria-labelledby="confirm-title"><h2 id="confirm-title">确认操作</h2><p id="confirm-copy"></p><div class="tools"><button id="confirm-cancel">返回检查</button><button id="confirm-yes" class="primary">确认执行</button></div></dialog>`;
     q(".intro .muted").textContent = ["alipay", "zpay"].includes(
       data.checkoutMode,
     )
@@ -353,7 +355,7 @@ export function mountAdmin(root, options = {}) {
     q(".workspace").before(consultations);
     const recharge = el(
       "button",
-      "已收款 · 待充值 0 笔",
+      "已收款 · 待办理 0 笔",
       "notice recharge-todo",
     );
     recharge.id = "recharge-todo";
@@ -648,7 +650,7 @@ export function mountAdmin(root, options = {}) {
   }
   function renderList() {
     q("#recharge-todo").textContent =
-      "已收款 · 待充值 " +
+      "已收款 · 待办理 " +
       items.filter(needsRecharge).length +
       " 笔" +
       (items.some((o) => needsRecharge(o) && o.fulfillment)
@@ -780,10 +782,12 @@ export function mountAdmin(root, options = {}) {
       '<h2></h2><p class="order-id"></p><dl></dl><p class="note">所有收款和交付均需人工核实；不接收客户密码或第三方登录资料。</p><button id="discard" type="button">放弃编辑并更新</button><div class="actions"></div>';
     detail.querySelector("h2").textContent = products.get(o.service);
     detail.querySelector(".order-id").textContent = o.orderId;
-    if (automatic(o))
+    if (guidance(o) && needsRecharge(o))
+      detail.querySelector(".note").textContent = "收款已核实。请通过下单邮箱联系客户安排指导。由客户本人操作，切勿索取密码、验证码或会话。";
+    else if (automatic(o))
       detail.querySelector(".note").textContent = needsRecharge(o)
         ? "已自动核销收款，请优先人工充值。完成后核对实际交付，不会自动调用第三方充值服务。"
-        : "本单自动收款，不能人工发链接或核销。收款异常请按商户账单查账；充值与交付仍由客服人工完成。";
+        : "本单自动收款，不能人工发链接或核销。收款异常请按商户账单查账，交付由客服人工完成。";
     const dl = detail.querySelector("dl");
     for (const [key, value] of [
       ["进度", stageLabel(o)],

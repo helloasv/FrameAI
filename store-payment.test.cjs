@@ -54,7 +54,7 @@ async function fixture(t, mode = "alipay", extra = {}, offer = { fee: 6, minutes
     let body;
     if (url === "/api/catalog")
       body = {
-        items: [...win.__shared.titles].map(([id]) => ({ id, price: state.catalogPrice, ...(state.offers.get(id) ? { offer: state.offers.get(id) } : {}) })),
+        items: [...win.__shared.titles, ["registration-help"]].map(([id]) => ({ id, price: id === "registration-help" ? 10 : state.catalogPrice, ...(state.offers.get(id) ? { offer: state.offers.get(id) } : {}) })),
       };
     else if (url.endsWith("/session"))
       body = {
@@ -175,7 +175,7 @@ test("alipay session explains automatic code and manual delivery before purchase
   await f.click('[data-go="buy"]');
   assert.match(f.text(), /下单后扫码支付/);
   assert.match(f.text(), /无需上报/);
-  assert.match(f.text(), /客服直接办理/);
+  assert.match(f.text(), /自动交给客服办理/);
 });
 
 const offer = { fee: 6, minutes: 30, regions: [{ region: "US", price: 180 }, { region: "JP", price: 120 }] };
@@ -216,6 +216,28 @@ test("offers show lowest payable total, transparent fee, and selected region/pur
   assert.notEqual(first.requestId, second.requestId);
   assert.equal(second.selection.purpose, "upgrade");
 });
+test("membership links to a separately priced signup lesson and explains support before checkout", async (t) => {
+  const f = await fixture(t, "zpay", {}, offer);
+  await openDetail(f);
+  const info = f.doc.querySelector(".product-info").textContent;
+  assert.match(info, /我的订单/);
+  assert.match(info, /ChatGPT 的设置/);
+  assert.match(info, /重复付款/);
+  assert.match(info, /配额/);
+  assert.equal(f.doc.querySelector(".showroom a[href^='http']"), null);
+  await f.click(".start-guide");
+  assert.equal(f.doc.querySelector(".total").textContent, "¥10");
+  assert.match(f.text(), /本人填写资料/);
+  assert.equal(f.doc.querySelector("[data-region], [data-purpose], .start-guide"), null);
+  await f.click('[data-go="buy"]');
+  assert.match(f.doc.querySelector(".terms-check").textContent, /会员需另购/);
+  await submitPurchase(f);
+  const order = f.calls.find(({ url }) => url.endsWith("/purchase")).body;
+  assert.equal(order.service, "registration-help");
+  assert.equal(order.expectedPrice, 10);
+  assert.equal(order.selection, undefined);
+});
+
 test("extras preserve purchase payload without membership selection", async (t) => {
   const f = await fixture(t);
   await f.click('[data-go="catalog"]');
@@ -283,7 +305,7 @@ test("eight named regions, no implicit choice, visible total and stable focus", 
   const f = await fixture(t, "manual", {}, { ...offer, regions: entries });
   await f.click('[data-go="catalog"]');
   const cards = [...f.doc.querySelectorAll(".product")];
-  assert.equal(cards.length, 15);
+  assert.equal(cards.length, 16);
   for (const card of cards) {
     const pathName = card.querySelector("img.artwork").getAttribute("src");
     assert.match(pathName, /^\/art\/(chatgpt|claude|google|tools)\.webp$/);
@@ -295,7 +317,8 @@ test("eight named regions, no implicit choice, visible total and stable focus", 
   const regionButtons = [...f.doc.querySelectorAll("[data-region]")];
   assert.deepEqual(regionButtons.map(b => b.dataset.region), ["CL","DE","EG","JP","MX","PH","SE","US"]);
   assert.equal(f.doc.querySelector('[data-region][aria-pressed="true"]'), null);
-  assert.doesNotMatch(f.text(), /排队|预计|分钟|办理码|退款/);
+  assert.doesNotMatch(f.text(), /排队|预计|分钟|办理码/);
+  assert.match(f.doc.querySelector(".product-info").textContent, /无法履约时核实退款/);
   await f.click('[data-go="buy"]');
   assert.equal(f.doc.querySelector("#purchase"), null);
   assert.equal(f.doc.activeElement, regionButtons[0]);
@@ -341,7 +364,7 @@ test("paid auto handoff advances on staff status only, with no redeem button or 
     assert.equal(f.doc.querySelector("[data-stage]").dataset.stage, stage);
     assert.doesNotMatch(f.text(), /排队|分钟|预计|办理码/);
     assert.equal(f.doc.querySelector("[data-go=claim]"), null);
-    assert.equal(!!f.doc.querySelector('a[href="https://chatgpt.com/"]'), stage === "done");
+    assert.equal(f.doc.querySelector('a[href="https://chatgpt.com/"]'), null);
   }
   assert.match(f.text(), /ChatGPT → 设置 → 订阅/);
 });
@@ -392,7 +415,7 @@ test("homepage links all plans at their own minimum and selection sets the payab
   };
   await home();
   assert.equal(f.doc.querySelectorAll(".picks [data-item]").length, 12);
-  assert.equal(f.doc.querySelectorAll(".extras [data-item]").length, 3);
+  assert.equal(f.doc.querySelectorAll(".extras [data-item]").length, 4);
   assert.equal(f.doc.querySelectorAll(".picks .price-region").length, 5);
   assert.equal(f.doc.querySelector('.picks [data-item="claude-pro"] b').textContent, "¥139");
   for (const [id, low] of minimums) {

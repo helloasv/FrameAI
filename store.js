@@ -1,5 +1,8 @@
 import { titles, symbol, validStatus, stages, deliveryGuide } from "./app.js";
 
+// Keep the desktop catalog stable. The website also offers personal onboarding.
+const webTitles = new Map([...titles, ["registration-help", "新账号注册指导"]]);
+
 const root = document.getElementById("membership");
 const identity = document.getElementById("identity");
 const notice = document.getElementById("notice");
@@ -26,26 +29,83 @@ const about = {
   "google-ultra-5x": "适合反复尝试图像、视频和文字创意。",
   "google-ultra-20x": "适合持续进行多媒体创作的重度用户。",
   "codex-credits": "为支持加购的现有订阅补充 250 点 Codex 用量。",
+  "registration-help": "一对一指导你注册本人账号，设置登录和找回方式。",
   install: "一对一指导安装 Windows 版 FrameAI，完成首次启动。",
   setup: "一对一整理工作区，配置工具和用量查看。",
 };
-const providers = {
-  chatgpt: ["ChatGPT", "https://chatgpt.com/", "https://chatgpt.com/pricing/"],
-  claude: ["Claude", "https://claude.ai/", "https://claude.com/pricing"],
-  google: [
-    "Google AI",
-    "https://one.google.com/",
-    "https://one.google.com/about/google-ai-plans/",
-  ],
-  codex: ["Codex", "https://chatgpt.com/codex", "https://chatgpt.com/codex"],
-  guide: [
-    "FrameAI",
-    "https://ai.thelinkfx.com/",
-    "https://github.com/helloasv/FrameAI",
-  ],
+const guideId = "registration-help";
+const features = {
+  "chatgpt-go": "适合日常问答、翻译和短文写作，偶尔上传文件或生成图片。",
+  "chatgpt-plus": "分析文件、生成图片、研究资料，也能用 Codex 辅助编程。适合每天使用 ChatGPT 的人。",
+  "chatgpt-pro-100": "需要经常处理复杂推理、深度研究和编程任务时，可从这档 Pro 开始。",
+  "chatgpt-pro-200": "比 Pro 100 提供更高的用量，适合反复调试代码、持续分析多个长文档。",
+  "chatgpt-pro-500": "三档 Pro 中用量最高的一档，适合密集开发、多项目并行和长时间研究。",
+  "claude-pro": "用 Claude 阅读长文、整理资料和编写代码。适合日常写作和开发。",
+  "claude-max": "适合在 Claude 和 Claude Code 中连续工作、经常触及 Pro 用量上限的人。",
+  "claude-ultra": "面向高频使用者。请先让客服核实账号可开通的具体套餐与权益。",
+  "google-plus": "在 Gemini 里整理资料、概括长文，辅助日常写作和学习。",
+  "google-pro": "适合使用 Gemini 研究资料、编写代码和分析文件。",
+  "google-ultra-5x": "面向频繁制作图像、视频和多媒体内容的个人创作者。",
+  "google-ultra-20x": "适合持续高强度创作。请先确认账号支持所需的工具和用量档位。",
+  "codex-credits": "为已有订阅加购 250 点 Codex 用量。可完成的任务数取决于模型和任务复杂度。",
+  install: "协助在一台 Windows 电脑上安装并打开 FrameAI，核对运行环境和首次启动结果。",
+  setup: "围绕你的工作区做一次配置指导，检查工具连接和使用入口。密钥由你在自己的设备上输入。",
+  "registration-help": "一次指导覆盖一个平台的一个个人账号。客服陪你走完注册步骤，检查登录和找回方式。你本人填写资料、验证并保管账号。",
 };
+const useAdvice = {
+  open: "适合免费用户或原订阅已到期的账号。",
+  upgrade: "更换更高档位前，请先核对原套餐及升级条件。",
+  renew: "请核对原订阅渠道和到期日，避免与自动续费重复扣款。",
+};
+function termsFor(id) {
+  if (id === guideId) return {
+    scope: "费用仅含一对一指导。请自备邮箱和本人可用的验证方式。会员需另购，平台自行审核注册资格。",
+    receive: "客服通过下单邮箱约定指导。全程由你本人操作，不交接账号或密码。",
+    check: "确认可以自行登录、收取验证邮件并找回账号。",
+    risk: "注册资格、身份验证和审核结果由相应平台决定。不能代为验证，也无法保证通过。",
+  };
+  if (cat(id) === "guide") return {
+    scope: "请准备可使用的 Windows 电脑。仅含一次操作指导，第三方订阅和 API 费用另计。",
+    receive: "客服通过下单邮箱联系你，约定指导内容。请在本人设备上操作。",
+    check: id === "install" ? "完成后确认 FrameAI 可以正常启动。" : "按约定的配置清单逐项核对连接状态。",
+    risk: "企业设备权限、系统版本或网络策略可能影响配置。请先确认有权安装或修改设置。",
+  };
+  if (id === "codex-credits") return {
+    scope: "需要已经支持购买点数的本人订阅。仅增加点数，不延长会员有效期，也不计入 API 余额。",
+    receive: "核账后转交客服办理，点数加到符合条件的原账号。无需另行兑换。",
+    check: "在 Codex 的用量页面核对点数变动。",
+    risk: "各模型的点数消耗会变化。可加购资格、可用模型和用量规则由平台决定。",
+  };
+  return {
+    scope: "为本人现有账号办理 1 个月会员。一次下单，FrameAI 不自动续费。费用不含新账号或单独的 API 余额。",
+    receive: "核账后订单自动交给客服办理，无需另找兑换网站。需要你配合时，我们会发邮件联系。",
+    check: {chatgpt:"在 ChatGPT 的设置中核对订阅档位和有效期。",claude:"在 Claude 设置的 Billing 页面核对套餐与账单。",google:"在 Google One 会员页面核对套餐和有效期。"}[cat(id)],
+    risk: `原平台可能调整模型、配额、可用功能和${cat(id) === "chatgpt" ? "地区" : "开通"}资格。系统故障或账号限制也可能影响使用，我们无法承诺固定次数、速度或解除限制。`,
+  };
+}
+function introduction(id) {
+  const info = termsFor(id);
+  return `<section class="product-info" aria-label="商品介绍">
+    <h2>服务内容</h2><p>${info.scope}</p>
+    <details open><summary>付款后去哪里查看？</summary>
+      <p>${info.receive}</p><p>进入「我的订单」查看进度。${info.check}</p></details>
+    <details><summary>售后与服务范围</summary>
+      <p>未到账、重复付款、交付与订单不符或权益提前失效，请在原订单点「请求客服」。请保留订单号，截图先遮住个人信息。</p>
+      <p>客服会核对收款和办理记录，通过下单邮箱回复。因我方操作错误导致的问题由我们负责纠正，重复收款或无法履约时核实退款，不影响你依法享有的权利。</p>
+      <p>订单保留 30 天。记录清理后仍可通过「咨询客服」提供订单号，请勿重复付款。</p>
+      <p>${info.risk}</p>
+      <p>请勿发送密码、验证码、会话或银行卡资料。</p>
+      <div class="minor">${act("orders","我的订单")}${act("help","查看售后说明")}</div>
+    </details></section>`;
+}
+function registrationLink() {
+  const price = prices.get(guideId);
+  if (price === undefined) return "";
+  return `<a class="start-guide" href="?service=${guideId}#catalog" data-item="${guideId}"><span>没有账号？<strong>一对一注册指导</strong></span><b>${money(price)}　›</b></a>`;
+}
+const providerName = (key) => key === "guide" ? "FrameAI" : labels[key];
 const cat = (id) =>
-  ["install", "setup"].includes(id) ? "guide" : id.split("-")[0];
+  ["install", "setup", "registration-help"].includes(id) ? "guide" : id.split("-")[0];
 const unit = (id) =>
   cat(id) === "guide" ? "一次指导" : cat(id) === "codex" ? "250 点" : "1 个月";
 const intent = (id) =>
@@ -74,8 +134,6 @@ const esc = (value) =>
   );
 const act = (go, text, style = "link") =>
   `<button type="button" class="${style}" data-go="${go}">${text}</button>`;
-const external = (url, text) =>
-  `<a class="link" href="${url}" target="_blank" rel="noopener noreferrer">${text} ↗</a>`;
 const moment = (t) =>
   esc(
     new Date(t * 1000).toLocaleString("zh-CN", {
@@ -138,17 +196,17 @@ function choices() {
     ${regional(sku) && selectedPrice() === undefined && region !== "default" ? `<p class="callout">${regions[region]}报价已下架，${entries.length ? "请重新选择地区。" : act("resetRegion", "重新查看当前报价")}</p>` : ""}
     ${selectedPrice() === null ? "" : `<div class="purpose" role="group" aria-label="办理用途">${Object.entries(purposes).map(([key, label]) =>
       `<button type="button" data-purpose="${key}" aria-pressed="${purpose === key}">${label}</button>`
-    ).join("")}</div>`}
+    ).join("")}</div><p class="purpose-note">${useAdvice[purpose]}</p>`}
   </section>`;
 }
 function product(id) {
   return `<a class="product ${cat(id)}" href="?service=${id}#catalog" data-item="${id}">
     <div class="cover">${artwork(id)}<span>${unit(id)}</span></div>
-    <h3>${titles.get(id)}</h3><p>${about[id]}</p>
+    <h3>${webTitles.get(id)}</h3><p>${about[id]}</p>
     <span class="cost"><b>${cardPrice(id)}${lowestRegion(id)}</b><i aria-hidden="true">↗</i></span></a>`;
 }
 const selected = params.get("service");
-let sku = titles.has(selected) ? selected : "chatgpt-plus";
+let sku = webTitles.has(selected) ? selected : "chatgpt-plus";
 let user = null,
   contact = {},
   consultation = null,
@@ -236,7 +294,7 @@ function applySession(data) {
 async function loadPrices() {
   const { items } = await api("catalog");
   const next = new Map(items.map(({ id, price }) => [id, price]));
-  for (const id of titles.keys()) {
+  for (const id of webTitles.keys()) {
     const p = next.get(id);
     if (p !== null && !(Number.isSafeInteger(p) && p >= 1 && p <= 100000))
       throw Error("price");
@@ -271,25 +329,25 @@ function priceLink(id, label) {
   </a>`;
 }
 function home() {
-  const ids = [...titles.keys()];
+  const ids = [...webTitles.keys()];
   const panels = ["chatgpt", "claude", "google"].map((key) => {
     const plans = ids.filter((id) => cat(id) === key);
-    const brand = providers[key][0];
+    const brand = providerName(key);
     return `<section class="plan-panel ${key}" aria-labelledby="brand-${key}">
       <div class="cover">${artwork(plans[0], true)}<span>1 个月</span></div>
       <h2 id="brand-${key}">${icon(plans[0])}${brand}</h2>
-      ${plans.map((id) => priceLink(id, titles.get(id).replace(brand + " ", ""))).join("")}
+      ${plans.map((id) => priceLink(id, webTitles.get(id).replace(brand + " ", ""))).join("")}
     </section>`;
   });
   return `<header class="shop-intro"><div><span class="kicker">FRAMEAI　/　会员商店</span>
     <h1>选择你的 AI 会员</h1></div>
     ${act("catalog", "查看全部商品　→", "outline")}</header>
     <div class="grid picks">${panels.join("")}</div>
-    <section class="extras" aria-label="点数与指导">${ids.filter((id) => !membership(id)).map((id) => priceLink(id, titles.get(id))).join("")}</section>
+    <section class="extras" aria-label="点数与指导">${ids.filter((id) => !membership(id)).map((id) => priceLink(id, webTitles.get(id))).join("")}</section>
     <div class="strip"><img src="/logo.svg" width="40" height="40" alt=""><div><strong>FrameAI 桌面端</strong><p>免费开源，一处管理常用 AI 工具与用量。</p></div><a class="link" href="downloads/FrameAI-CC-4.0.62-win-x64.zip" download>下载 Windows 版 ↓</a></div>`;
 }
 function catalog() {
-  const items = [...titles.keys()].filter(
+  const items = [...webTitles.keys()].filter(
     (id) => group === "all" || cat(id) === group,
   );
   return `<header class="intro"><div><h1>选购套餐</h1><p>一次购买，不自动续费。</p></div>${act("contact", "不确定选哪款？问客服 →")}</header>
@@ -312,20 +370,22 @@ function orderTotal() {
 }
 function detail() {
   const key = cat(sku);
-  const [brand, site, plans] = providers[key];
-  const related = [...titles.keys()].filter((id) => cat(id) === key);
+  const brand = providerName(key);
+  const related = [...webTitles.keys()].filter((id) => cat(id) === key);
   return `<div class="crumb">${act("catalog", "‹　全部商品")}<span>/</span>${brand}</div>
     <div class="showroom ${key}">
       <div class="portrait">${artwork(sku, true)}<span>${icon(sku)} ${brand}</span></div>
       <article class="config">
         <div class="edition">${intent(sku)}　·　${unit(sku)}</div>
-        <h1>${titles.get(sku)}</h1><p class="lead">${about[sku]}</p>
-        ${related.length > 1 ? `<div class="plans" role="group" aria-label="选择套餐">${related.map((id) => `<button type="button" data-item="${id}" aria-pressed="${sku === id}">${titles.get(id).replace(brand + " ", "")}</button>`).join("")}</div>` : ""}
+        <h1>${webTitles.get(sku)}</h1><p class="lead">${features[sku]}</p>
+        ${related.length > 1 ? `<div class="plans" role="group" aria-label="选择套餐">${related.map((id) => `<button type="button" data-item="${id}" aria-pressed="${sku === id}">${webTitles.get(id).replace(brand + " ", "")}</button>`).join("")}</div>` : ""}
         ${choices()}
         <div class="buy-row" aria-live="polite">${orderTotal()}</div>
         <div class="buy-note">${checkoutMode === "zpay" ? "ZPAY 支付宝" : "支付宝"} · ${autoMode(checkoutMode) && available(sku).some((entry) => entry.price != null) ? "下单自动出码" : "客服确认后付款"} · ${key === "guide" ? "人工指导" : "客服办理"}</div>
-        <div class="minor">${act("contact", "咨询客服")}${key !== "guide" ? external(site, "没有账号？") : ""}${external(plans, key === "guide" ? "软件介绍" : "查看权益")}${act("share", "分享")}</div>
+        ${membership(sku) ? registrationLink() : ""}
+        <div class="minor">${act("contact", "咨询客服")}${act("help", "购买与售后")}${act("share", "分享")}</div>
       </article>
+      ${introduction(sku)}
     </div>`;
 }
 function updateSelection() {
@@ -334,12 +394,14 @@ function updateSelection() {
     button.setAttribute("aria-pressed", String(active));
   }
   if (selectedPrice() !== undefined) root.querySelector(".offer-choices .callout")?.remove();
+  const advice = root.querySelector(".purpose-note");
+  if (advice) advice.textContent = useAdvice[purpose];
   root.querySelector(".buy-row").innerHTML = orderTotal();
 }
 function accountForm(register) {
   return `<section class="paper narrow"><span class="kicker">FRAMEAI　/　个人账号</span>
   <h1>${register ? "创建账号" : "登录 FrameAI"}</h1>
-  <p>${["confirm", "detail"].includes(resume) ? "继续选购 " + titles.get(sku) + "，已为你保留选择。" : "保存自己的订单，随时查看付款入口与办理进度。"}</p>
+  <p>${["confirm", "detail"].includes(resume) ? "继续选购 " + webTitles.get(sku) + "，已为你保留选择。" : "保存自己的订单，随时查看付款入口与办理进度。"}</p>
   <form id="${register ? "register" : "login"}" method="post">
     <label>用户名<input name="username" autocomplete="username" minlength="4" maxlength="32" pattern="[A-Za-z0-9_\\-]{4,32}" placeholder="4–32 位英文字母、数字、_ 或 -" required></label>
     ${register ? '<label>联系邮箱<input name="email" type="email" maxlength="254" autocomplete="email" placeholder="用于接收客服回复" required></label>' : ""}
@@ -353,10 +415,12 @@ function accountForm(register) {
 function confirmPage() {
   const automatic = autoMode(checkoutMode) && selectedPrice() !== null;
   return `<section class="paper narrow receipt">${act("detail", "‹　商品详情")}<h1>确认订单</h1>
-  <div class="line">${artwork(sku, true)}<strong>${titles.get(sku)}</strong><b>${money(selectedPrice())}</b></div>
+  <div class="line">${artwork(sku, true)}<strong>${webTitles.get(sku)}</strong><b>${money(selectedPrice())}</b></div>
   ${breakdown()}${selection() ? `<div class="selection-summary">${selectionLabel(region, purpose)}</div>` : ""}
   <dl><dt>内容</dt><dd>${intent(sku)} · ${unit(sku)}</dd><dt>联系邮箱</dt><dd>${esc(user.email)}</dd><dt>付款</dt><dd>${automatic ? "下单后扫码支付" : "客服确认后，支付宝支付"}</dd></dl>
-  <p>${automatic ? "支付宝到账后自动核对，无需上报。" : "提交订单不会扣款。"}${selection() ? "确认收款后，客服直接办理。" : "客服会联系你确认安排。"}</p>
+  <p>${automatic ? "支付宝到账后自动核对，无需上报。" : "提交订单不会扣款。"}${termsFor(sku).receive}</p>
+  <details class="terms-check"><summary>服务范围与售后</summary><p>${termsFor(sku).scope}</p>
+  <p>${termsFor(sku).risk}</p><p>如未到账、重复付款或交付有误，在原订单点「请求客服」。我们会核实并纠正差错，无法履约时核实退款。</p></details>
   <form id="purchase" method="post"><label class="check"><input type="checkbox" name="consent" required>我已核对商品与价格，同意保留订单信息 30 天。</label>
   <button class="btn wide">${selectedPrice() === null ? "申请报价" : automatic ? "提交并获取付款码" : "提交订单"}　→</button></form>
   <div class="minor">${act("contact", "咨询客服")}${act("help", "购买与售后")}</div></section>`;
@@ -374,8 +438,8 @@ function assistance() {
     <p>想确认套餐能不能办、需要多久或如何验收？可以先预约回访，无需付款。</p>
     ${contacts()}
     <h3>售前咨询</h3>
-    ${consultation ? `<p class="callout">已预约 · ${esc(titles.get(consultation.service))}。客服将通过你的联系邮箱回访。重新预约会更新这条请求。</p>` : ""}
-    <form id="consult" method="post"><label>想了解的商品<select name="service">${[...titles].map(([key, name]) => `<option value="${key}" ${sku === key ? "selected" : ""}>${name}</option>`).join("")}</select></label>
+    ${consultation ? `<p class="callout">已预约 · ${esc(webTitles.get(consultation.service))}。客服将通过你的联系邮箱回访。重新预约会更新这条请求。</p>` : ""}
+    <form id="consult" method="post"><label>想了解的商品<select name="service">${[...webTitles].map(([key, name]) => `<option value="${key}" ${sku === key ? "selected" : ""}>${name}</option>`).join("")}</select></label>
     <p>${user ? "回访邮箱　" + esc(user.email) : "使用 FrameAI 账号登记，客服会通过你的联系邮箱回复。"}</p>
     <button class="btn wide">${user ? (consultation ? "更新预约" : "预约人工回访") : "登录后预约"}</button></form>
     <h3>已下单，需要售后？</h3><p>${act("orders", "我的订单 →")}　打开对应订单后点“请求客服”。</p>
@@ -386,7 +450,10 @@ function help() {
     <h3>可以用自己的账号吗？</h3><p>会员充值需要本人可正常使用的账号。ChatGPT 套餐请按真实账单地区选择，未列出的地区可以先咨询客服。其他会员按所选套餐办理。FrameAI 账号只用来下单和查进度。</p>
     <h3>付款后如何办理？</h3><p>按订单提示付款。客服核实到账后就会办理，新会员单无需兑换。若旧单显示办理码，点“一键提交办理”即可。</p>
     <h3>在哪里看结果？</h3><p>打开“我的订单”查看进度，完成后在原平台核对权益。请勿提供密码、验证码或登录会话。</p>
-    <h3>需要售后或退款？</h3><p>在订单里点“请求客服”，我们会核对支付记录与办理情况。取消订单不会自动退款。</p>
+    <h3>还没有平台账号？</h3><p>注册 FrameAI 商城账号免费。需要专人指导开通个人账号时，可单独购买注册指导。服务按次计费，会员另购，平台审核由本人完成。</p>${registrationLink()}
+    <h3>未到账、重复付款或交付有误</h3><p>请勿重复支付。在「我的订单」打开原订单，点「请求客服」。保留单号、发生时间和已遮挡个人信息的截图，我们会通过下单邮箱联系你。订单记录保留 30 天，请及时保存单号。找不到原单也可联系客服。</p>
+    <h3>订阅期间遇到问题</h3><p>提前失效、套餐不符或用量未更新时，我们会核对办理记录。因我方差错导致的问题由我们负责纠正，无法履约或确认重复收款时核实退款。取消订单不会自动退款，请与客服确认处理结果。</p>
+    <h3>哪些情况会影响使用？</h3><p>模型效果、限额、原平台故障、地区资格或账号审核可能变化。我们会协助排查，但不能保证解除限制或恢复特定功能。这些说明不影响你依法享有的权利。</p>
     <div class="actions">${act("orders", "查看我的订单", "btn")}${act("contact", "联系客服")}</div></article>`;
 }
 function privacy() {
@@ -405,7 +472,7 @@ function oldLookup() {
 }
 function orders(items) {
   return `<header class="intro"><div><h1>我的订单</h1><p>最近 30 天 · ${esc(user.email)}</p></div>${act("legacy", "查旧订单 / 桌面订单")}</header>
-    ${consultation ? `<div class="callout">已预约 ${esc(titles.get(consultation.service))} 回访　${act("contact", "查看客服")}</div>` : ""}
+    ${consultation ? `<div class="callout">已预约 ${esc(webTitles.get(consultation.service))} 回访　${act("contact", "查看客服")}</div>` : ""}
     <section class="paper history">${
       items.length
         ? items
@@ -413,8 +480,8 @@ function orders(items) {
               (
                 item,
               ) => `<button class="history-row ${cat(item.service)}" data-order="${esc(item.orderId)}">
-      <span class="tile">${icon(item.service)}</span><span><b>${esc(titles.get(item.service))}</b><small>${moment(item.createdAt)}　·　尾号 ${esc(item.orderId.slice(-6))}</small></span>
-      <span>${money(item.price)}</span><span class="badge">${esc(item.fulfillment?.claimState === "ready" && item.stage === "paid" ? "已付款 · 待提交办理" : item.fulfillment?.claimState === "claimed" && item.stage === "paid" ? "已收款 · 待充值" : autoMode(item.paymentMode) && item.stage === "paid" ? "已收款 · 待充值" : stages[item.stage]?.[0])}</span><span>›</span>
+      <span class="tile">${icon(item.service)}</span><span><b>${esc(webTitles.get(item.service))}</b><small>${moment(item.createdAt)}　·　尾号 ${esc(item.orderId.slice(-6))}</small></span>
+      <span>${money(item.price)}</span><span class="badge">${esc(item.fulfillment?.claimState === "ready" && item.stage === "paid" ? "已付款 · 待提交办理" : item.fulfillment?.claimState === "claimed" && item.stage === "paid" ? "已收款 · 待充值" : item.stage === "paid" && cat(item.service) === "guide" ? "已收款 · 待指导" : autoMode(item.paymentMode) && item.stage === "paid" ? "已收款 · 待充值" : stages[item.stage]?.[0])}</span><span>›</span>
     </button>`,
             )
             .join("")
@@ -457,21 +524,21 @@ function renderProgress(data, auto) {
       ? ["已付款 · 待提交办理", "点下方按钮提交本单，无需另行兑换。"]
       : [cat(service) === "guide" ? "已收款" : "已收款 · 待充值", "订单已交给客服。需要补充信息时，我们会通过下单邮箱联系你。"];
   }
+  if (stage === "paid" && service === guideId)
+    [label, description] = ["已收款 · 待指导", termsFor(service).receive];
   if (stage === "processing")
     [label, description] = ["正在办理", "客服已接单，完成后会在这里更新。"];
   if (stage === "done")
     [label, description] = ["办理完成", deliveryGuide(service)];
   const progress = ["pending", "awaiting_payment", "reported", "paid", "processing", "done"].indexOf(stage);
-  const site = providers[cat(service)][1];
   frame(
     `<div class="crumb">${act(legacyEmail ? "legacy" : "orders", "‹　返回查单")}<span>/</span>订单详情</div>
     <div class="split receipt" data-stage="${stage}"><section class="paper">
-      <div class="line">${artwork(service, true)}<strong>${titles.get(service)}</strong><b>${money(price)}</b></div>
+      <div class="line">${artwork(service, true)}<strong>${webTitles.get(service)}</strong><b>${money(price)}</b></div>
       <div role="status"><h1>${label}</h1><p>${description}</p></div>
       ${progress < 0 ? "" : `<ol class="progress" aria-label="办理进度">${["下单", "付款", "核对", "收款", "办理", "完成"].map((name, i) => `<li class="${i <= progress ? "on" : ""}" ${i === progress ? 'aria-current="step"' : ""}>${name}</li>`).join("")}</ol>`}
       ${pay ? `<section class="pay"><div id="qr"></div><div><b>${data.paymentMode === "zpay" ? "ZPAY 支付宝" : "支付宝"} · ${money(price)}</b>
         ${act("pay", "进入支付宝付款 ↗", "btn")}${automatic ? "" : act("reported", "我已付款，申请核对", "outline")}</div></section>` : ""}
-      ${stage === "done" && cat(service) !== "guide" ? external(site, "前往" + providers[cat(service)][0] + " 核对") : ""}
       ${fulfillmentPanel(data)}
       <div class="serial">${data.orderId} ${copy(data.orderId, "复制单号")}</div>
       <div class="minor">${act("refresh", "刷新进度")}<small>自动更新</small></div>
@@ -594,7 +661,7 @@ async function show(target) {
 function restore() {
   const url = new URL(location.href);
   const item = url.searchParams.get("service");
-  if (titles.has(item)) {
+  if (webTitles.has(item)) {
     if (item !== sku) { region = "default"; purpose = "open"; draft = null; }
     sku = item;
     return show("detail");
@@ -711,7 +778,7 @@ async function finishForm(form) {
 }
 async function click(node) {
   const { go, item, order, filter, region: nextRegion, purpose: nextPurpose, copy: value } = node.dataset;
-  if (item && titles.has(item)) {
+  if (item && webTitles.has(item)) {
     if (sku === item && page === "detail") return;
     if (sku !== item) {
       if (page !== "detail" || cat(sku) !== cat(item)) {

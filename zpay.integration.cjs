@@ -1,4 +1,6 @@
-// Simulated ZPAY merchant, real loopback order server, isolated buyer/admin DOM.
+// Simulated ZPAY merchant, real loopback order server, isolated buyer/staff DOM.
+// Optional QR decode: set FRAMEAI_QR_DECODE=1 with installed Pillow + zxingcpp,
+// or FRAMEAI_QR_READER to an existing local zxingcpp installation. In-memory only.
 const assert = require("node:assert/strict");
 const {spawn} = require("node:child_process");
 const {createInterface} = require("node:readline");
@@ -7,7 +9,14 @@ const {randomUUID} = require("node:crypto");
 const {join} = require("node:path");
 const {pathToFileURL} = require("node:url");
 const {JSDOM} = require("jsdom");
-const transport = globalThis.fetch;
+const nativeFetch = globalThis.fetch;
+const transport = (url,options) => {
+  const target=new URL(url);
+  assert.equal(target.hostname,"127.0.0.1","offline smoke permits loopback HTTP only");
+  assert.equal(target.protocol,"http:");
+  return nativeFetch(url,options);
+};
+const decodeQR=Boolean(process.env.FRAMEAI_QR_READER || process.env.FRAMEAI_QR_DECODE === "1");
 const html = name => readFileSync(join(__dirname,name),"utf8");
 async function until(predicate, label) {
   const deadline=Date.now()+7000;
@@ -60,9 +69,11 @@ async function scenario() {
       assert.equal(r.status,ok?200:400);
       assert.equal(await r.text(),ok?"success":"fail");
     }
-    const staff=client(),buyer=client();
+    const owner=client(),staff=client(),buyer=client();
     const account=label=>({username:"offline_"+label,email:label+"@example.invalid",password:randomUUID()});
-    assert.equal((await staff.api("register",{...account("staff"),invite})).user.role,"admin");
+    assert.equal((await owner.api("register",{...account("owner"),invite})).user.role,"admin");
+    const staffInvite=(await owner.api("invite")).invite;
+    assert.equal((await staff.api("register",{...account("staff"),invite:staffInvite})).user.role,"staff");
     assert.equal((await buyer.api("register",account("buyer"))).checkoutMode,"zpay");
     desk=new JSDOM(html("admin.html"),{url:origin+"/admin",pretendToBeVisual:true});
     desk.window.HTMLDialogElement.prototype.showModal = function(){this.open=true;};
@@ -71,7 +82,7 @@ async function scenario() {
     desk.window.Notification=class {static permission="granted"; constructor(title,data){notifications.push([title,data.body]);}};
     const {mountAdmin}=await import(pathToFileURL(join(__dirname,"admin.js")).href);
     const admin=q=>desk.window.document.querySelector(q);
-    workbench=mountAdmin(admin("#admin"),{fetch:staff.fetch});
+    workbench=mountAdmin(admin("#admin"),{fetch:owner.fetch});
     await workbench.ready;
     await until(()=>admin('#offer-form [name="service"]')?.value==='chatgpt-plus',"load admin offers");
     const form=admin('#offer-form');
@@ -86,6 +97,10 @@ async function scenario() {
     const catalog=async()=> (await (await staff.fetch("/api/catalog",{headers:{"X-FrameAI-Offers":"1"}})).json()).items[0];
     for(let i=0;i<50 && !(await catalog()).offer.regions.length;i++)await new Promise(r=>setTimeout(r,15));
     assert.deepEqual((await catalog()).offer,{fee:6,minutes:25,regions:[{region:"US",price:180}]});
+    workbench.destroy();
+    workbench=mountAdmin(admin("#admin"),{fetch:staff.fetch});
+    await workbench.ready;
+    assert.equal(admin("#settings").hidden,true,"actual staff cannot edit admin settings");
     browser=new JSDOM(html("index.html"),{url:origin+"/?service=chatgpt-plus#catalog",pretendToBeVisual:true});
     const {window}=browser;
     window.fetch=buyer.fetch;
@@ -114,6 +129,14 @@ async function scenario() {
     const list=(await buyer.api("orders")).items;
     assert.equal(list.length,1);
     const id=list[0].orderId;
+    if(decodeQR) {
+      const svg=el("#qr svg");
+      const modules=Array.from(svg.querySelector("path").getAttribute("d").matchAll(/M(\d+) (\d+)h1v1h-1z/g),m=>[Number(m[1]),Number(m[2])]);
+      assert.ok(modules.length>0);
+      const decoded=await request({op:"decode",id,size:Number(svg.getAttribute("viewBox").split(" ")[2]),modules});
+      assert.equal(decoded.data,decoded.expected,"actual rendered QR decodes to the synthetic gateway URL");
+      assert.equal(decoded.data,(await buyer.api("status",{orderId:id,action:"read"})).paymentUrl);
+    }
     const stage=async()=> (await buyer.api("status",{orderId:id,action:"read"})).stage;
     assert.equal(list[0].price,180);
     assert.deepEqual(sent[0].selection,{region:"US",purpose:"renew",fee:6,minutes:25,autoSubmit:true});
@@ -128,6 +151,12 @@ async function scenario() {
     for (const c of ["bad_signature","unsettled","wrong_amount"]) {
       await callback((await request({id,op:"event",case:c})).query,false);
       assert.equal(await stage(),"awaiting_payment");
+      await workbench.refresh();
+      assert.equal(notifications.length,before,"invalid notification never announces ready work");
+      const unpaid=(await staff.api("queue")).items.find(item=>item.orderId===id);
+      assert.equal(unpaid.fulfillment.claimState,"unpaid");
+      assert.notEqual(unpaid.stage,"paid");
+      await staff.api("manage",{orderId:id,action:"confirmed"},409);
     }
     const payment = await request({id,op:"event",case:"valid"});
     await Promise.all([callback(payment.query,true),callback(payment.query,true)]);
@@ -176,7 +205,22 @@ async function scenario() {
     assert.ok(Number.isInteger(recovered.fulfillment.claimedAt));
     assert.equal(Object.hasOwn(recovered.fulfillment,"cdk"),false);
     assert.equal((await request({op:"counts",id:fallback.orderId})).events.auto_submit,1);
-    console.log("Offline ZPAY passed: admin fee & region, actual total, isolated QR, signed GET and query cross-check, duplicate settlement, automatic handoff, one staff alert, processing, completion and missed notification.");
+    const coaching=await buyer.api("purchase",{service:"registration-help",expectedPrice:10,requestId:randomUUID(),consent:true},201);
+    assert.notEqual(coaching.orderId,id,"coaching is an unrelated order");
+    const coachingRead=()=>buyer.api("status",{orderId:coaching.orderId,action:"read"});
+    assert.equal((await coachingRead()).price,10);
+    assert.equal((await coachingRead()).fulfillment,undefined,"coaching has no membership code or claim gate");
+    const coachingPayment=await request({id:coaching.orderId,op:"event",case:"valid"});
+    await Promise.all([callback(coachingPayment.query,true),callback(coachingPayment.query,true)]);
+    assert.equal((await coachingRead()).stage,"paid");
+    for(const [action,next] of [["confirmed","processing"],["done","done"]]) {
+      await staff.api("manage",{orderId:coaching.orderId,action});
+      assert.equal((await coachingRead()).stage,next);
+    }
+    await callback(coachingPayment.query,true);
+    assert.deepEqual(await request({op:"counts",id:coaching.orderId}),{orders:3,amount:"10.00",events:{payment_verified:1,confirmed:1,done:1}});
+    assert.equal(await stage(),"done","coaching leaves the membership order unchanged");
+    console.log("Offline ZPAY passed: customer/admin/actual staff; fee & region; loopback-only; invalid notices cannot start work; one settlement and alert under replay; automatic handoff without customer CDK; staff completion; missed notification; unrelated registration-help ¥10 without claim. QR decode: "+(decodeQR?"in-memory ZXing matched synthetic URL":"skipped (enable FRAMEAI_QR_DECODE or FRAMEAI_QR_READER)"));
   } finally {
     workbench?.destroy();
     desk?.window.close();browser?.window.close();

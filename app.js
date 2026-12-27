@@ -47,7 +47,7 @@ export const stages = {
   legacy_done: ['旧单 · 已标记完成', '旧单没有可核实的收款记录；请核对实际结果或请求客服。'],
 };
 export function validStatus(body, id) {
-  return body && body.orderId === id && orderIdPattern.test(body.orderId) && titles.has(body.service) &&
+  return body && body.orderId === id && orderIdPattern.test(body.orderId) && (titles.has(body.service) || body.service === 'registration-help') &&
     (body.price === null || (Number.isSafeInteger(body.price) && body.price >= 1 && body.price <= 100000)) &&
     Object.hasOwn(stages, body.stage) && typeof body.supportRequested === 'boolean' &&
     (body.paymentUrl === null || (body.stage === 'awaiting_payment' && body.price !== null && typeof body.paymentUrl === 'string' && (paymentPattern.test(body.paymentUrl) || (body.paymentMode === 'zpay' && /^https:\/\/zpayz\.cn\/pay\/[A-Za-z0-9\/_-]{1,160}(?![\s\S])/.test(body.paymentUrl))))) &&
@@ -59,6 +59,7 @@ export function validStatus(body, id) {
     (body.contact === null || (['wechat', 'email'].includes(body.contact?.kind) && typeof body.contact.value === 'string' && body.contact.value.trim().length > 0 && body.contact.value.length <= 254 && !/[\u0000-\u001f\u007f]/.test(body.contact.value)));
 }
 export function deliveryGuide(service) {
+  if (service === 'registration-help') return '注册指导已结束。请用本人邮箱登录，核对绑定信息和找回方式。需要继续协助，请在本单请求客服。';
   if (service.startsWith('chatgpt-')) return '官方核对：打开 ChatGPT → 设置 → 订阅，核对当前方案与有效期。';
   if (service.startsWith('claude-')) return '官方核对：打开 Claude → 设置 → Billing，核对当前方案与账单。';
   if (service.startsWith('google-')) return '官方核对：打开 Google One → 会员方案，核对当前方案与有效期。';
