@@ -10,7 +10,7 @@ const shared = import(
 );
 const id = "11111111-1111-4111-8111-111111111111";
 const tick = () => new Promise((resolve) => setImmediate(resolve));
-async function fixture(t, mode = "alipay", extra = {}, offer = { fee: 6, minutes: 30, regions: [] }) {
+async function fixture(t, mode = "alipay", extra = {}, offer = { fee: 6, minutes: 30, regions: [] }, email = "buyer@example.invalid") {
   const dom = new JSDOM(read("index.html"), {
     url: "https://frameai.invalid/?orders=1",
     runScripts: "outside-only",
@@ -37,6 +37,7 @@ async function fixture(t, mode = "alipay", extra = {}, offer = { fee: 6, minutes
       paymentState: "waiting",
       ...extra,
     },
+    email,
     fail: false,
     purchaseFail: false,
     catalogPrice: 139,
@@ -60,7 +61,7 @@ async function fixture(t, mode = "alipay", extra = {}, offer = { fee: 6, minutes
       body = {
         user: {
           username: "synthetic",
-          email: "buyer@example.invalid",
+          email: state.email,
           role: "customer",
         },
         ...(mode ? { checkoutMode: mode } : {}),
@@ -72,6 +73,8 @@ async function fixture(t, mode = "alipay", extra = {}, offer = { fee: 6, minutes
       body = { ok: true };
     } else if (url.endsWith("/purchase")) {
       if (state.purchaseFail) throw Error("offline");
+      if (state.purchaseError)
+        return { ok: false, status: 400, json: async () => ({ error: state.purchaseError }) };
       body = { orderId: id };
     } else body = state.status;
     return { ok: true, status: 200, json: async () => body };
@@ -191,6 +194,52 @@ async function submitPurchase(f) {
   form.dispatchEvent(new f.win.Event("submit", { bubbles: true, cancelable: true }));
   await tick(); await tick();
 }
+test("first checkout can bind a missing email and retry a lost receipt without changing order identity", async (t) => {
+  const f = await fixture(t, "zpay", {}, offer, "");
+  await openDetail(f);
+  await f.click('[data-region="US"]');
+  await f.click('[data-go="buy"]');
+  const contact = f.doc.querySelector("#purchase [name=contactEmail]");
+  const purchases = () => f.calls.filter(c => c.url.endsWith("/purchase"));
+  assert.ok(contact.required);
+  assert.match(f.text(), /保存为此账号的联系邮箱/);
+  await submitPurchase(f);
+  assert.equal(purchases().length, 0);
+  contact.value = "name@local";
+  await submitPurchase(f);
+  assert.equal(purchases().length, 0);
+  assert.match(f.doc.querySelector("#notice").textContent, /联系邮箱/);
+  contact.value = "person@example.invalid";
+  f.state.purchaseFail = true;
+  await submitPurchase(f);
+  f.state.email = contact.value;
+  f.state.purchaseFail = false;
+  await submitPurchase(f);
+  assert.equal(purchases().length, 2);
+  assert.deepEqual(purchases()[0].body, purchases()[1].body);
+  assert.equal(purchases()[0].body.contactEmail, "person@example.invalid");
+  assert.equal(f.win.location.href.includes("@"), false);
+});
+
+test("purchase failures never show a username error or permit overwriting an existing email", async (t) => {
+  const f = await fixture(t, "zpay");
+  await openDetail(f);
+  await f.click('[data-go="buy"]');
+  assert.equal(f.doc.querySelector("[name=contactEmail]"), null);
+  f.state.purchaseError = "invalid_request";
+  await submitPurchase(f);
+  const notice = f.doc.querySelector("#notice");
+  assert.match(notice.textContent, /订单信息/);
+  assert.doesNotMatch(notice.textContent, /用户名/);
+  const purchases = () => f.calls.filter(c => c.url.endsWith("/purchase"));
+  assert.equal(Object.hasOwn(purchases()[0].body, "contactEmail"), false);
+  f.state.email = "changed@example.invalid";
+  await submitPurchase(f);
+  assert.equal(purchases().length, 1);
+  assert.match(notice.textContent, /联系邮箱已更新/);
+  assert.match(f.text(), /changed@example.invalid/);
+});
+
 test("offers show lowest payable total, transparent fee, and selected region/purpose purchase", async (t) => {
   const f = await fixture(t, "zpay", {}, offer);
   assert.equal(f.calls.find(({ url }) => url === "/api/catalog").headers["X-FrameAI-Offers"], "1");

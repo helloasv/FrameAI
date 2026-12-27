@@ -449,6 +449,7 @@ select:focus {
   color: var(--muted);
   font-weight: 400;
 }
+#contact-note { margin: 0; font-weight: 400; line-height: 1.5; }
 input[type="checkbox"] {
   accent-color: var(--teal);
   margin: 3px 2px 0 0;

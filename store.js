@@ -269,13 +269,18 @@ async function api(endpoint, payload = {}) {
   }
 }
 function message(e) {
+  if (e.code === "contact_required") return "请先填写联系邮箱，方便客服跟进订单。";
   if (e.code === "invalid_contact") return "请核对联系邮箱的格式。";
+  if (e.code === "contact_changed") return "账号的联系邮箱已更新。请先查看我的订单，确认后再下单。";
   if (e.status === 429) return "操作较频繁，请稍后重试。";
   if (e.status === 401) return "用户名或密码不正确，或登录已过期。";
   if (e.status === 404)
     return "没有找到有效订单。请核对查单方式、订单号和原邮箱。";
-  if (e.status === 400)
-    return "请核对所填内容，用户名仅支持英文字母、数字、下划线和短横线。";
+  if (e.status === 400 && e.code === "invalid_credentials" && ["register", "login"].includes(page))
+    return "请核对用户名和密码。用户名仅支持英文字母、数字、下划线和短横线。";
+  if (e.status === 400 && page === "confirm")
+    return "订单信息未通过校验，请返回商品详情核对套餐和价格。";
+  if (e.status === 400) return "请核对填写的内容后重试。";
   if (e.status === 409 && page === "register")
     return "这个用户名暂不可用，请选择其他用户名。";
   if (e.status === 409) return "订单信息已变化，请刷新后核对。";
@@ -414,14 +419,18 @@ function accountForm(register) {
 }
 function confirmPage() {
   const automatic = autoMode(checkoutMode) && selectedPrice() !== null;
+  const email = user.email?.trim();
   return `<section class="paper narrow receipt">${act("detail", "‹　商品详情")}<h1>确认订单</h1>
   <div class="line">${artwork(sku, true)}<strong>${webTitles.get(sku)}</strong><b>${money(selectedPrice())}</b></div>
   ${breakdown()}${selection() ? `<div class="selection-summary">${selectionLabel(region, purpose)}</div>` : ""}
-  <dl><dt>内容</dt><dd>${intent(sku)} · ${unit(sku)}</dd><dt>联系邮箱</dt><dd>${esc(user.email)}</dd><dt>付款</dt><dd>${automatic ? "下单后扫码支付" : "客服确认后，支付宝支付"}</dd></dl>
+  <dl><dt>内容</dt><dd>${intent(sku)} · ${unit(sku)}</dd>${email ? `<dt>联系邮箱</dt><dd>${esc(email)}</dd>` : ""}<dt>付款</dt><dd>${automatic ? "下单后扫码支付" : "客服确认后，支付宝支付"}</dd></dl>
   <p>${automatic ? "支付宝到账后自动核对，无需上报。" : "提交订单不会扣款。"}${termsFor(sku).receive}</p>
   <details class="terms-check"><summary>服务范围与售后</summary><p>${termsFor(sku).scope}</p>
   <p>${termsFor(sku).risk}</p><p>如未到账、重复付款或交付有误，在原订单点「请求客服」。我们会核实并纠正差错，无法履约时核实退款。</p></details>
-  <form id="purchase" method="post"><label class="check"><input type="checkbox" name="consent" required>我已核对商品与价格，同意保留订单信息 30 天。</label>
+  <form id="purchase" method="post">
+  ${email ? "" : `<label>联系邮箱<input type="email" name="contactEmail" autocomplete="email" maxlength="254" placeholder="用于接收客服回复" aria-describedby="contact-note" required>
+    <small id="contact-note" class="hint">下单成功后保存为此账号的联系邮箱，下次无需再填。</small></label>`}
+  <label class="check"><input type="checkbox" name="consent" required>我已核对商品与价格，${email ? "" : "同意保存联系邮箱，"}同意保留订单信息 30 天。</label>
   <button class="btn wide">${selectedPrice() === null ? "申请报价" : automatic ? "提交并获取付款码" : "提交订单"}　→</button></form>
   <div class="minor">${act("contact", "咨询客服")}${act("help", "购买与售后")}</div></section>`;
 }
@@ -721,12 +730,24 @@ async function finishForm(form) {
   }
   if (form.id === "purchase") {
     if (!user || !form.elements.namedItem("consent").checked || selectedPrice() === undefined) return;
+    const field = form.elements.namedItem("contactEmail");
+    const contactEmail = field?.value.trim();
+    if (field && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contactEmail)) {
+      field.focus();
+      return say(message({ code: "invalid_contact" }));
+    }
     const current = await api("session");
     if (current.user?.username !== user.username) {
       draft = null;
       applySession(current);
       await show("detail");
       return say("当前登录账号已变化，请核对身份后重新确认。");
+    }
+    if ((current.user.email?.trim() || "") !== (user.email?.trim() || "") &&
+        (!contactEmail || current.user.email?.trim() !== contactEmail)) {
+      applySession(current);
+      await show("confirm");
+      return say(message({ code: "contact_changed" }));
     }
     if (
       !draft ||
@@ -744,8 +765,14 @@ async function finishForm(form) {
     }
     let receipt;
     try {
-      receipt = await api("purchase", draft);
+      receipt = await api("purchase", contactEmail ? { ...draft, contactEmail } : draft);
     } catch (e) {
+      if (e.code === "invalid_contact" || e.code === "contact_required") field?.focus();
+      if (e.code === "contact_changed") {
+        applySession(await api("session"));
+        await show(user ? "confirm" : "login");
+        return say(message(e));
+      }
       if (e.code !== "price_changed") throw e;
       draft = null;
       await loadPrices();
@@ -753,6 +780,7 @@ async function finishForm(form) {
       return say("商品价格已更新，请重新核对后下单。");
     }
     if (!validId.test(receipt.orderId)) throw Error("receipt");
+    if (contactEmail) user.email = contactEmail;
     orderId = receipt.orderId;
     draft = null;
     window.history.pushState(null, "", "/?orders=1");
