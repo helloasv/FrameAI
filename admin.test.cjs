@@ -552,3 +552,94 @@ test("new backend error codes have concrete Chinese messages", async (t) => {
     });
   }
 });
+
+test("automatic orders suppress manual payment operations and prioritize recharge", async (t) => {
+  const f = await fixture(t, {
+    queue: [
+      order({ orderId: "manual", supportRequested: true }),
+      order({
+        orderId: "auto-paid",
+        stage: "paid",
+        paymentMode: "alipay",
+        paymentState: "paid",
+      }),
+      order({
+        orderId: "auto-wait",
+        stage: "awaiting_payment",
+        paymentMode: "alipay",
+        paymentState: "waiting",
+      }),
+    ],
+  });
+  assert.match(f.get("#recharge-todo").textContent, /1 笔/);
+  assert.match(f.get("#orders tr:first-child").textContent, /auto-pai/);
+  await f.click("#recharge-todo");
+  assert.equal(f.get("#orders").children.length, 1);
+  await f.click(".order-open");
+  assert.match(f.get("#detail").textContent, /已收款.*待充值/);
+  assert.match(f.get("#detail .actions").textContent, /开始人工办理/);
+  f.get("#filter").value = "all";
+  f.get("#filter").dispatchEvent(new f.win.Event("change"));
+  await f.click('[aria-label="查看订单 auto-wait"]');
+  assert.equal(f.get("#paid-form"), null);
+  assert.equal(f.get("#paylink-form"), null);
+  f.state.queue = [order({ paymentMode: "alipay", paymentState: "creating" })];
+  await f.poll();
+  await f.click(".order-open");
+  assert.equal(f.get("#quote-form"), null);
+  assert.equal(f.get("#detail .actions").children.length, 0);
+});
+
+test("paid first sightings and transitions remind once without customer data", async (t) => {
+  const f = await fixture(t, {
+    queue: [order({ stage: "paid", paymentMode: "alipay" })],
+  });
+  assert.equal(f.get("#alerts").hidden, false);
+  await f.click("#notifications");
+  await f.poll();
+  assert.equal(f.notifications.length, 0);
+  f.state.queue = [
+    order({ stage: "paid", paymentMode: "alipay" }),
+    order({ orderId: "new-paid", stage: "paid", paymentMode: "alipay" }),
+  ];
+  await f.poll();
+  assert.equal(f.notifications.length, 1);
+  await f.poll();
+  assert.equal(f.notifications.length, 1);
+  f.state.queue = [];
+  await f.poll();
+  f.state.queue = [
+    order({ orderId: "new-paid", stage: "paid", paymentMode: "alipay" }),
+  ];
+  await f.poll();
+  assert.equal(f.notifications.length, 1);
+  assert.doesNotMatch(
+    JSON.stringify(f.notifications),
+    /customer@|11111111|139|new-paid/,
+  );
+  assert.match(f.get("#recharge-todo").textContent, /1 笔/);
+});
+
+test("staff requests an official query without issuing another payment", async (t) => {
+  const f = await fixture(t, {
+    queue: [
+      order({
+        paymentMode: "alipay",
+        paymentState: "review",
+        stage: "pending",
+      }),
+    ],
+  });
+  await f.click(".order-open");
+  assert.equal(f.get("#paid-form"), null);
+  assert.equal(f.get("#paylink-form"), null);
+  const action = f.get("#detail .actions button");
+  assert.equal(action.textContent, "向支付宝查单");
+  action.click();
+  await f.click("#confirm-yes");
+  assert.equal(
+    f.calls.find((c) => c.url.endsWith("/manage")).body.action,
+    "recheck",
+  );
+  assert.match(f.get("#message").textContent, /没有查到/);
+});

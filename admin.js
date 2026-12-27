@@ -29,6 +29,9 @@ const stages = {
 };
 const money = (n) => (n === null ? "询价" : "¥" + n.toLocaleString("zh-CN"));
 const terminal = (o) => ["done", "cancelled", "legacy_done"].includes(o.stage);
+const needsRecharge = (o) => o.stage === "paid";
+const stageLabel = (o) =>
+  needsRecharge(o) ? "已收款 · 待充值" : stages[o.stage];
 const paymentPattern = /^https:\/\/qr\.alipay\.com\/[A-Za-z0-9_-]{6,160}$/;
 const errors = {
   unauthorized: "会话已过期，请重新登录。",
@@ -60,6 +63,7 @@ export function mountAdmin(root, options = {}) {
     baseline = false;
   let seen = new Set(),
     notices = 0,
+    paidSeen = new Set(),
     pending = null,
     catalog = [],
     generation = 0;
@@ -155,6 +159,7 @@ export function mountAdmin(root, options = {}) {
     search = "";
     filter = "todo";
     seen.clear();
+    paidSeen.clear();
     busy = false;
     if (!dead) auth();
   }
@@ -228,11 +233,30 @@ export function mountAdmin(root, options = {}) {
       renderIdentity();
       return;
     }
-    root.innerHTML = `<section class="intro"><div><h1>订单工作台</h1><p class="muted">人工核账，认真交付。</p></div><div class="tools"><button id="notifications">开启系统提醒</button><button id="refresh">刷新订单</button></div></section><div id="message" class="notice" role="status" hidden></div><div id="alerts" class="notice" role="status" hidden></div><p class="note" id="poll-note">请保留此页面。每 15 秒检查新订单、客服请求与付款上报；页面关闭后不会通知。</p><div class="workspace"><section class="panel"><div class="filters"><input id="search" type="search" aria-label="搜索订单" placeholder="搜索订单号、商品或邮箱"><select id="filter" aria-label="订单筛选"><option value="todo">全部待办</option><option value="reported">付款待核对</option><option value="support">客服请求</option><option value="pending">待确认</option><option value="paid">已核账</option><option value="processing">办理中</option><option value="all">全部历史</option></select></div><div class="table-wrap"><table><thead><tr><th>订单 / 商品</th><th>进度</th><th>创建时间</th><th>金额</th></tr></thead><tbody id="orders"></tbody></table></div><p id="empty" class="empty" hidden>这里暂时没有订单。</p><p id="count" class="count"></p></section><aside id="detail" class="panel detail" aria-label="订单详情"><p class="empty">选择一笔订单查看详情</p></aside></div><details id="settings" class="panel settings" hidden><summary>管理设置</summary><div class="settings-grid"><form id="price-form"><h3>未来订单价格</h3><label>商品<select name="service"></select></label><label>售价（元）<input name="price" type="number" min="1" step="1" placeholder="留空恢复询价"></label><p id="current-price" class="note"></p><button type="submit">保存价格</button></form><form id="contact-form"><h3>全局人工联系方式</h3><label>客服微信<input name="wechat" maxlength="64" autocomplete="off"></label><label>客服邮箱<input name="email" type="email" maxlength="254"></label><p class="note">允许留空。客户可在订单页查看。</p><button type="submit">保存联系方式</button></form><form id="invite-form"><h3>邀请客服</h3><p class="note">生成后通过可信渠道私下交给同事。请勿公开邀请码。</p><button type="submit">生成客服邀请码</button><output id="invite-result"></output></form></div></details><dialog class="confirmation" aria-labelledby="confirm-title"><h2 id="confirm-title">确认操作</h2><p id="confirm-copy"></p><div class="tools"><button id="confirm-cancel">返回检查</button><button id="confirm-yes" class="primary">确认执行</button></div></dialog>`;
+    root.innerHTML = `<section class="intro"><div><h1>订单工作台</h1><p class="muted">核对收款，及时人工充值与交付。</p></div><div class="tools"><button id="notifications">开启系统提醒</button><button id="refresh">刷新订单</button></div></section><div id="message" class="notice" role="status" hidden></div><div id="alerts" class="notice" role="status" hidden></div><p class="note" id="poll-note">请保留此页面。每 15 秒检查新订单、客服请求与付款上报；页面关闭后不会通知。</p><div class="workspace"><section class="panel"><div class="filters"><input id="search" type="search" aria-label="搜索订单" placeholder="搜索订单号、商品或邮箱"><select id="filter" aria-label="订单筛选"><option value="todo">全部待办</option><option value="reported">付款待核对</option><option value="support">客服请求</option><option value="pending">待确认</option><option value="paid">已收款 · 待充值</option><option value="processing">办理中</option><option value="all">全部历史</option></select></div><div class="table-wrap"><table><thead><tr><th>订单 / 商品</th><th>进度</th><th>创建时间</th><th>金额</th></tr></thead><tbody id="orders"></tbody></table></div><p id="empty" class="empty" hidden>这里暂时没有订单。</p><p id="count" class="count"></p></section><aside id="detail" class="panel detail" aria-label="订单详情"><p class="empty">选择一笔订单查看详情</p></aside></div><details id="settings" class="panel settings" hidden><summary>管理设置</summary><div class="settings-grid"><form id="price-form"><h3>未来订单价格</h3><label>商品<select name="service"></select></label><label>售价（元）<input name="price" type="number" min="1" step="1" placeholder="留空恢复询价"></label><p id="current-price" class="note"></p><button type="submit">保存价格</button></form><form id="contact-form"><h3>全局人工联系方式</h3><label>客服微信<input name="wechat" maxlength="64" autocomplete="off"></label><label>客服邮箱<input name="email" type="email" maxlength="254"></label><p class="note">允许留空。客户可在订单页查看。</p><button type="submit">保存联系方式</button></form><form id="invite-form"><h3>邀请客服</h3><p class="note">生成后通过可信渠道私下交给同事。请勿公开邀请码。</p><button type="submit">生成客服邀请码</button><output id="invite-result"></output></form></div></details><dialog class="confirmation" aria-labelledby="confirm-title"><h2 id="confirm-title">确认操作</h2><p id="confirm-copy"></p><div class="tools"><button id="confirm-cancel">返回检查</button><button id="confirm-yes" class="primary">确认执行</button></div></dialog>`;
+    q(".intro .muted").textContent =
+      data.checkoutMode === "alipay"
+        ? "网站新单自动收款 · 到账核销后由客服人工办理"
+        : "网站收款方式 · 人工发送收款链接与核销";
     const consultations = el("section", undefined, "panel consultations");
     consultations.innerHTML =
       '<h2>售前回访</h2><p class="note">仅记录咨询意向；请通过邮箱人工联系，不涉及订单付款。</p><div id="consultations"></div>';
     q(".workspace").before(consultations);
+    const recharge = el(
+      "button",
+      "已收款 · 待充值 0 笔",
+      "notice recharge-todo",
+    );
+    recharge.id = "recharge-todo";
+    recharge.type = "button";
+    q(".workspace").before(recharge);
+    recharge.addEventListener("click", () => {
+      filter = "paid";
+      search = "";
+      q("#filter").value = filter;
+      q("#search").value = "";
+      renderList();
+    });
     renderIdentity();
     q("#filter").value = filter;
     q("#search").value = search;
@@ -263,6 +287,7 @@ export function mountAdmin(root, options = {}) {
     });
     if (user.role === "admin") setupSettings(data.contact);
     seen.clear();
+    paidSeen.clear();
     baseline = false;
     await refresh();
     if (!dead && user && ["staff", "admin"].includes(user.role))
@@ -314,7 +339,12 @@ export function mountAdmin(root, options = {}) {
     for (const b of root.querySelectorAll("button")) b.disabled = true;
     try {
       if (endpoint === "price") catalogVersion++;
-      await api(endpoint, body);
+      const result = await api(endpoint, body);
+      if (endpoint === "manage" && body.action === "recheck") {
+        success = result.verified
+          ? "支付宝已确认收款，订单已核销。"
+          : "暂时没有查到成功支付记录。请勿重复收款。";
+      }
       if (endpoint === "price") await loadCatalog();
       if (endpoint === "contact") {
         currentContact = { ...body };
@@ -359,10 +389,19 @@ export function mountAdmin(root, options = {}) {
         nextSeen = new Set();
       for (const o of data.items) {
         const keys = [o.orderId + ":new"];
+        if (needsRecharge(o) && !paidSeen.has(o.orderId)) {
+          events.push(o.orderId + ":paid");
+          paidSeen.add(o.orderId);
+        }
         if (o.supportRequested) keys.push(o.orderId + ":support");
         if (o.stage === "reported") keys.push(o.orderId + ":reported");
         for (const key of keys) {
-          if (baseline && !seen.has(key)) events.push(key);
+          if (
+            baseline &&
+            !seen.has(key) &&
+            !(key === o.orderId + ":new" && paidSeen.has(o.orderId))
+          )
+            events.push(key);
           nextSeen.add(key);
         }
       }
@@ -386,7 +425,11 @@ export function mountAdmin(root, options = {}) {
       }
       seen = nextSeen;
       renderConsultations(data.consultations || []);
-      if (events.length) announce(events.length);
+      if (events.length)
+        announce(
+          events.length,
+          events.some((key) => key.endsWith(":paid")),
+        );
       baseline = true;
       items = data.items;
       renderList();
@@ -415,20 +458,25 @@ export function mountAdmin(root, options = {}) {
       if (token === refreshToken) refreshing = false;
     }
   }
-  function announce(count) {
+  function announce(count, paid) {
     notices += count;
     doc.title = "(" + notices + ") 客服工作台 · FrameAI";
     q("#alerts").hidden = false;
     q("#alerts").textContent =
       "有 " +
       notices +
-      " 项新动态（新单 / 客服请求 / 付款上报 / 售前咨询），请查看工作台。点此清除提醒。";
+      " 项新动态（新单 / 客服请求 / 付款上报 / 已收款待充值 / 售前咨询），请查看工作台。点此清除提醒。";
     if (win.Notification?.permission === "granted") {
       try {
-        new win.Notification("FrameAI 工作台有新动态", {
-          body: "请返回工作台查看并人工处理。",
-          tag: "frameai-workbench",
-        });
+        new win.Notification(
+          paid ? "FrameAI 已收款 · 待办理" : "FrameAI 工作台有新动态",
+          {
+            body: paid
+              ? "请到工作台查看已收款待办，核实商品后人工交付。"
+              : "请返回工作台查看并人工处理。",
+            tag: "frameai-workbench",
+          },
+        );
       } catch {
         /* Page reminders remain available. */
       }
@@ -451,6 +499,10 @@ export function mountAdmin(root, options = {}) {
     }
   }
   function renderList() {
+    q("#recharge-todo").textContent =
+      "已收款 · 待充值 " +
+      items.filter(needsRecharge).length +
+      " 笔 → 优先办理";
     const needle = search.trim().toLowerCase();
     const visible = items.filter(
       (o) =>
@@ -467,6 +519,7 @@ export function mountAdmin(root, options = {}) {
     );
     visible.sort(
       (a, b) =>
+        Number(needsRecharge(b)) - Number(needsRecharge(a)) ||
         Number(b.supportRequested) - Number(a.supportRequested) ||
         Number(b.stage === "reported") - Number(a.stage === "reported") ||
         b.createdAt - a.createdAt,
@@ -495,7 +548,7 @@ export function mountAdmin(root, options = {}) {
       status.append(
         el(
           "span",
-          stages[o.stage],
+          stageLabel(o),
           "badge " +
             (o.stage === "reported"
               ? "attention"
@@ -504,6 +557,8 @@ export function mountAdmin(root, options = {}) {
                 : ""),
         ),
       );
+      if (o.paymentState === "review")
+        status.append(el("div", "支付待查账", "support"));
       if (o.supportRequested)
         status.append(el("div", "请求人工客服", "support"));
       row.append(
@@ -568,9 +623,13 @@ export function mountAdmin(root, options = {}) {
       '<h2></h2><p class="order-id"></p><dl></dl><p class="note">所有收款和交付均需人工核实；不接收客户密码或第三方登录资料。</p><button id="discard" type="button">放弃编辑并更新</button><div class="actions"></div>';
     detail.querySelector("h2").textContent = products.get(o.service);
     detail.querySelector(".order-id").textContent = o.orderId;
+    if (o.paymentMode === "alipay")
+      detail.querySelector(".note").textContent = needsRecharge(o)
+        ? "已自动核销收款，请优先人工充值。完成后核对实际交付，不会自动调用第三方充值服务。"
+        : "本单自动收款，不能人工发链接或核销。收款异常请按商户账单查账；充值与交付仍由客服人工完成。";
     const dl = detail.querySelector("dl");
     for (const [key, value] of [
-      ["进度", stages[o.stage]],
+      ["进度", stageLabel(o)],
       ["金额", money(o.price)],
       ["邮箱", o.email],
       ["创建", new Date(o.createdAt * 1000).toLocaleString("zh-CN")],
@@ -594,6 +653,21 @@ export function mountAdmin(root, options = {}) {
         ),
       );
     }
+    if (o.paymentMode === "alipay") {
+      dl.append(el("dt", "商户单号"), el("dd", o.orderId.replaceAll("-", "")));
+      if (o.paymentState === "review")
+        detail.querySelector(".note").textContent =
+          "付款码已停用或收款状态待核对。请用原商户单号查账。不要重复发码、重新收款或提前交付。";
+      if (
+        ["waiting", "review"].includes(o.paymentState) &&
+        ["pending", "awaiting_payment"].includes(o.stage)
+      )
+        action(
+          "向支付宝查单",
+          "recheck",
+          "按原商户单号查询。仅在支付宝确认该单已支付且金额相符后核销，不会发起新交易。",
+        );
+    }
     if (o.supportRequested)
       action(
         "已处理客服请求",
@@ -608,7 +682,7 @@ export function mountAdmin(root, options = {}) {
         "done",
         "请核对实际交付结果。确认已完成本单服务？",
       );
-    if (o.stage === "pending")
+    if (o.stage === "pending" && o.paymentMode !== "alipay")
       action(
         "取消未发链接订单",
         "cancelled",
@@ -648,7 +722,7 @@ export function mountAdmin(root, options = {}) {
       label: "金额（元，整数）",
       attrs: { min: "1", step: "1" },
     };
-    if (o.stage === "pending") {
+    if (o.stage === "pending" && o.paymentMode !== "alipay") {
       if (o.price === null)
         form(
           "quote-form",
@@ -700,6 +774,7 @@ export function mountAdmin(root, options = {}) {
         );
     }
     if (
+      o.paymentMode !== "alipay" &&
       ["awaiting_payment", "reported", "legacy_confirmed"].includes(o.stage) &&
       o.price !== null
     ) {
