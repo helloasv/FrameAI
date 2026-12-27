@@ -943,6 +943,21 @@ details a {
 .target-choices { display: flex; gap: 10px; flex-wrap: wrap; margin: 14px 0 10px; }
 .target-choices button { flex: 1 1 176px; font-size: 14px; padding-inline: 10px; }
 .account-target .hint { font-size: 12px; line-height: 1.65; }
+#handoff-form { display: grid; gap: 14px; margin-block: 16px; }
+#handoff-form fieldset { border: 1px solid #28665929; border-radius: 12px; padding: 12px 14px; min-width: 0; }
+#handoff-form legend { padding-inline: 5px; font-size: 13px; font-weight: 600; }
+#handoff-form .handoff-option { display: flex; align-items: flex-start; gap: 9px; font-size: 14px; line-height: 1.65; margin-block: 8px; overflow-wrap: anywhere; }
+#handoff-form .handoff-option input { width: 16px; height: 16px; flex: 0 0 16px; margin: 4px 0 0; padding: 0; accent-color: var(--teal); }
+#handoff-form .handoff-email { margin-top: 12px; }
+#handoff-form [hidden] { display: none; }
+#handoff-form select { width: 100%; padding: 11px 12px; border: 1px solid #28665940; border-radius: 9px; color: inherit; background: var(--bg); font: inherit; margin-top: 6px; }
+#handoff-form .handoff-consent { margin: 0; }
+#handoff-form .hint { margin: 0; }
+#handoff-form button { justify-self: start; }
+.handoff-status { border-radius: 12px; background: var(--bg); padding: 13px 15px; margin-top: 15px; font-size: 14px; }
+.handoff-status p { margin: 5px 0 0; }
+.handoff-edit { margin-top: 10px; }
+.handoff-edit summary { color: var(--teal); font-size: 13px; font-weight: 600; cursor: pointer; }
 .pay b { display: block; }
 @media (hover: hover) {
   .buy:hover:not(:disabled)::after { transform: scale(1); }
@@ -1135,3 +1150,9 @@ details a {
 @media (max-width: 780px) {
   .product-info { margin: 20px 9px 5px; padding-top: 20px; border-top: 1px solid var(--line); }
 }
+
+#redemption-form { display: grid; gap: 12px; margin-block: 16px; }
+#redemption-form button { justify-self: start; }
+#redemption-form .hint { margin: 0; }
+.redemption-steps { padding-left: 22px; font-size: 14px; line-height: 1.8; }
+.redemption-steps li + li { margin-top: 6px; }

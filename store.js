@@ -78,7 +78,7 @@ function termsFor(id) {
   };
   return {
     scope: "为本人现有账号办理 1 个月会员。一次下单，FrameAI 不自动续费。费用不含新账号或单独的 API 余额。",
-    receive: "核账后订单自动交给客服办理，无需另找兑换网站。需要你配合时，我们会发邮件联系。",
+    receive: "核账后请在原订单确认办理账号、会员状态和授权。客服核对可用渠道后，通过下单联系邮箱发送独立渠道的邀请或办理说明；需要授权时，由你本人在自己的设备上完成。仅按订单提示回填不含秘密的渠道业务单号，等待客服核实权益。请勿分享 Session、密码、验证码或兑换码。",
     check: {chatgpt:"在 ChatGPT 的设置中核对订阅档位和有效期。",claude:"在 Claude 设置的 Billing 页面核对套餐与账单。",google:"在 Google One 会员页面核对套餐和有效期。"}[cat(id)],
     risk: `原平台可能调整模型、配额、可用功能和${cat(id) === "chatgpt" ? "地区" : "开通"}资格。系统故障或账号限制也可能影响使用，我们无法承诺固定次数、速度或解除限制。`,
   };
@@ -221,6 +221,17 @@ let epoch = 0,
   busy = false,
   draft = null,
   sessionReady = false;
+let handoffDraft = null;
+let redemptionDraft = null;
+const subscriptions = { inactive: "无有效会员 / 已到期", active: "已有有效会员", unknown: "不确定，需客服核对" };
+const deliveryCopy = {
+  waiting: ["等待客服接单", "确认账号后，请留意下单邮箱和本页进度。"],
+  ready: ["客服已接单", "客服正在核对账号、套餐和地区，生成办理单前可修改确认信息。"],
+  started: ["正在办理", "账号信息已锁定。如需更正，请在本单请求客服。需要登录时仅由你本人操作。"],
+  submitted: ["已登记受理，等待核实", "受理记录不代表权益到账，请等待客服核实原交易。"],
+  hold: ["办理暂停，待核对", "请在本单请求客服并留意下单邮箱。请勿重复付款或重复办理。"],
+  done: ["办理完成", "请在本人账号核对套餐与有效期。如有不符，请在本单请求客服。"],
+};
 function say(text) {
   clearTimeout(toastTimer);
   notice.textContent = text;
@@ -266,6 +277,10 @@ async function api(endpoint, payload = {}) {
   }
 }
 function message(e) {
+  if (e.code === "invalid_reference") return "请仅填写不含秘密的渠道业务单号，勿提交登录资料、链接或兑换码。";
+  if (e.code === "redemption_conflict") return "本单当前不能回填，请刷新进度或请求本单客服。";
+  if (e.code === "handoff_locked") return "办理信息已锁定，请刷新进度；需要更正时请请求本单客服。";
+  if (e.code === "stale_order") return "办理信息已更新，请刷新后重新核对确认。";
   if (e.code === "contact_required") return "请先填写联系邮箱，方便客服跟进订单。";
   if (e.code === "invalid_contact") return "请核对联系邮箱的格式。";
   if (e.code === "contact_changed") return "账号的联系邮箱已更新。请先查看我的订单，确认后再下单。";
@@ -461,7 +476,7 @@ function assistance() {
 function help() {
   return `<article class="paper narrow"><h1>购买与售后</h1>
     <h3>可以用自己的账号吗？</h3><p>会员充值需要本人可正常使用的账号。ChatGPT 套餐请按真实账单地区选择，未列出的地区可以先咨询客服。其他会员按所选套餐办理。FrameAI 账号只用来下单和查进度。</p>
-    <h3>付款后如何办理？</h3><p>按订单提示付款。客服核实到账后就会办理，新会员单无需兑换。若旧单显示办理码，点“一键提交办理”即可。</p>
+    <h3>付款后如何办理？</h3><p>到账后打开「我的订单」，在会员订单里确认办理账号和当前订阅。客服锁单前可以修改。若需要本人授权，客服会通过下单邮箱发送独立渠道说明。请自行核实渠道身份并亲自操作，完成后仅回填渠道业务单号；回填不代表已交付。若旧单显示办理码，请先点「一键提交办理」。</p>
     <h3>在哪里看结果？</h3><p>打开“我的订单”查看进度，完成后在原平台核对权益。请勿提供密码、验证码或登录会话。</p>
     <h3>还没有平台账号？</h3><p>注册 FrameAI 商城账号免费。需要专人指导开通个人账号时，可单独购买注册指导。服务按次计费，会员另购，平台审核由本人完成。</p>${registrationLink()}
     <h3>未到账、重复付款或交付有误</h3><p>请勿重复支付。在「我的订单」打开原订单，点「请求客服」。保留单号、发生时间和已遮挡个人信息的截图，我们会通过下单邮箱联系你。订单记录保留 30 天，请及时保存单号。找不到原单也可联系客服。</p>
@@ -471,7 +486,7 @@ function help() {
 }
 function privacy() {
   return `<article class="paper narrow"><h1>隐私说明</h1><p>FrameAI 保存用户名、密码的加盐摘要和联系邮箱，供账号登录、查单和人工联系。浏览器使用必要的登录 Cookie，不在本地存储订单或第三方账号资料。</p>
-    <h3>订单与售前咨询</h3><p>保存商品、地区、办理用途、办理账号选择、订单总价、办理码、提交时间、联系邮箱、办理进度、专用付款入口和咨询记录，供本人与授权工作人员查看。订单及预约创建 30 天后按日清理。账号资料独立保存，不随订单清除。</p>
+    <h3>订单与售前咨询</h3><p>保存商品、地区、办理用途、订单总价、办理码、提交时间、联系邮箱、办理进度、专用付款入口和咨询记录。付款后的会员账号确认还保存实际办理账号邮箱、当前会员状态和授权确认。完整办理账号邮箱仅供授权工作人员核对，本人订单页显示遮挡后的邮箱。本人授权办理还保存不含秘密的渠道业务单号，用于人工核对；本人订单页仅显示遮挡后的单号。FrameAI 不接收渠道邀请链接、登录资料、会话或兑换码。订单及预约创建 30 天后按日清理。商城账号资料独立保存，不随订单清除。请勿提交 Session、密码或验证码，第三方登录与验证仅由你本人操作。</p>
     <h3>付款信息</h3><p>付款时，支付服务接收付款人的 IP、支付流水号、商品名称和订单总额，用于生成付款入口与核账。本站不保存原始客户端 IP。请仅在订单内进入支付页面。</p>
     <h3>你的选择</h3><p>商品介绍无需登录。可随时退出账号，联系人工客服申请更正或删除个人资料。支付宝及各产品官网使用其自己的隐私规则。</p>
     <p>请勿提供第三方登录密码、验证码、会话或银行卡资料。</p>${act("contact", "联系客服 →")}</article>`;
@@ -482,6 +497,62 @@ function oldLookup() {
     <form id="legacy" method="post"><label>订单号<input name="orderId" maxlength="36" required></label>
     <label>下单邮箱<input name="email" type="email" maxlength="254" required></label>
     <button class="btn wide">查看进度</button></form><div class="minor">${act("orders", "我的订单")}</div></section>`;
+}
+const redemptionCopy = {
+  reserve: ["等待发送办理说明", "客服正在核对独立渠道的受理条件，请留意下单联系邮箱。暂时无需操作或重复付款。"],
+  reserved: ["等待发送办理说明", "客服已准备本单，将通过下单联系邮箱发送独立渠道邀请或办理说明。请等待通知。"],
+  sent: ["请本人完成渠道操作", "客服已通过下单联系邮箱发送办理说明。请按下方步骤由本人操作。"],
+  reported: ["业务单号已回填 · 待人工核对", "客服将核对渠道原单和实际权益。回填单号不代表渠道已受理或权益已到账。核实前可更正单号。"],
+  verified: ["渠道记录已核实 · 待确认交付", "客服已核实渠道记录，仍需核对本人账号的套餐与有效期，随后确认交付。"],
+  done: ["办理完成", "客服已核实权益并确认交付。请在本人账号检查套餐与有效期，有问题请请求本单客服。"],
+};
+function redemptionState(data) {
+  return data?.redemption && Object.hasOwn(redemptionCopy, data.redemption.phase) ? data.redemption : null;
+}
+function canReportRedemption(data) {
+  const r = redemptionState(data);
+  return !!r && !legacyEmail && !!user && !data.statusReadFailed &&
+    data.stage === "processing" && data.deliveryState === "started" && !!data.handoff &&
+    ["sent", "reported"].includes(r.phase) && Number.isSafeInteger(r.revision) && r.revision > 0;
+}
+function validRedemptionReference(value) {
+  return /^[A-Za-z0-9][A-Za-z0-9_-]{5,31}$/.test(value) && /[0-9]/.test(value) &&
+    !/(?:session|cookie|token|secret|password|bearer|api[-_]?key|jwt|cdk[-_]|zc[-_]|sk[-_])/i.test(value) &&
+    !/^[A-Za-z0-9]{4,8}(?:-[A-Za-z0-9]{4,8}){2,}$/.test(value);
+}
+function redemptionPanel(data) {
+  const r = redemptionState(data);
+  if (!r || legacyEmail || !user || !["paid", "processing", "done"].includes(data.stage)) return "";
+  const held = data.deliveryState === "hold", editable = canReportRedemption(data);
+  if (!editable) redemptionDraft = null;
+  else if (!redemptionDraft || redemptionDraft.orderId !== data.orderId || redemptionDraft.revision !== r.revision || redemptionDraft.phase !== r.phase)
+    redemptionDraft = { orderId: data.orderId, revision: r.revision, phase: r.phase, reference: "" };
+  const [label, description] = held ? deliveryCopy.hold : redemptionCopy[r.phase];
+  return `<section class="account-target redemption"><h2>${label}</h2><p>${description}</p>
+    ${r.referenceHint ? `<p>已回填业务单号：<strong>${esc(r.referenceHint)}</strong></p>` : ""}
+    ${editable ? `<ol class="redemption-steps"><li>查看下单联系邮箱中的客服通知，核实渠道身份及本单套餐；未收到或信息不符，请请求本单客服。</li><li>在自己的设备上，按独立渠道的说明亲自完成登录、授权或兑换。FrameAI 不提供渠道登录入口，也不接收授权资料。</li><li>完成后，仅回填渠道提供的不含秘密的业务单号，等待客服核对原单与权益。</li></ol>
+    <form id="redemption-form" method="post"><label>渠道业务单号<input name="reference" type="text" minlength="6" maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false" value="${esc(redemptionDraft.reference)}" aria-describedby="redemption-note" required></label>
+    <p class="hint" id="redemption-note">仅限 6–32 位英文字母、数字、_ 或 -，须含数字。不要填写链接、Session、密码、验证码、兑换码、密钥或任何登录资料。不确定是否为业务单号时，请先请求客服。</p>
+    <button class="btn" type="submit">${r.phase === "reported" ? "更正业务单号" : "提交业务单号待核对"}</button></form>` : ""}
+    ${held ? '<p class="hint">本单已暂停，暂不能提交新单号。请请求本单客服，避免重复操作。</p>' : ""}</section>`;
+}
+function captureRedemption() {
+  const form = document.getElementById("redemption-form");
+  if (form && redemptionDraft) redemptionDraft.reference = form.elements.namedItem("reference").value;
+}
+function orderBadge(item) {
+  if (redemptionState(item) && ["paid", "processing", "done"].includes(item.stage))
+    return item.deliveryState === "hold" ? deliveryCopy.hold[0] : redemptionCopy[item.redemption.phase][0];
+  if (item.handoffRequired && item.handoffEditable && !item.handoff) return "已收款 · 待确认账号";
+  if (item.handoffRequired && item.stage === "processing" && deliveryCopy[item.deliveryState])
+    return deliveryCopy[item.deliveryState][0];
+  if (item.stage === "paid") {
+    if (item.fulfillment?.claimState === "ready") return "已付款 · 待提交办理";
+    if (item.fulfillment?.claimState === "claimed") return item.handoff ? "已提交 · 待接单" : "已收款 · 待充值";
+    if (cat(item.service) === "guide") return "已收款 · 待指导";
+    if (autoMode(item.paymentMode)) return "已收款 · 待充值";
+  }
+  return stages[item.stage]?.[0];
 }
 function orders(items) {
   return `<header class="intro"><div><h1>我的订单</h1><p>最近 30 天 · ${esc(user.email)}</p></div>${act("legacy", "查旧订单 / 桌面订单")}</header>
@@ -494,7 +565,7 @@ function orders(items) {
                 item,
               ) => `<button class="history-row ${cat(item.service)}" data-order="${esc(item.orderId)}">
       <span class="tile">${icon(item.service)}</span><span><b>${esc(webTitles.get(item.service))}</b><small>${moment(item.createdAt)}　·　尾号 ${esc(item.orderId.slice(-6))}</small></span>
-      <span>${money(item.price)}</span><span class="badge">${esc(item.fulfillment?.claimState === "ready" && item.stage === "paid" ? "已付款 · 待提交办理" : item.fulfillment?.claimState === "claimed" && item.stage === "paid" ? "已收款 · 待充值" : item.stage === "paid" && cat(item.service) === "guide" ? "已收款 · 待指导" : autoMode(item.paymentMode) && item.stage === "paid" ? "已收款 · 待充值" : stages[item.stage]?.[0])}</span><span>›</span>
+      <span>${money(item.price)}</span><span class="badge">${esc(orderBadge(item))}</span><span>›</span>
     </button>`,
             )
             .join("")
@@ -507,6 +578,7 @@ function canChooseTarget(data) {
     ["paid", "processing"].includes(data.stage) && data.fulfillment?.claimState === "claimed";
 }
 function accountTargetPanel(data) {
+  if (data.handoffRequired === true) return handoffPanel(data);
   if (legacyEmail || !user || !["paid", "processing"].includes(data.stage)) return "";
   if (data.accountTarget === "same" || data.accountTarget === "contact") {
     const note = data.accountTarget === "same"
@@ -522,17 +594,66 @@ function accountTargetPanel(data) {
     <p class="hint">这里只核对账号。若需授权，请本人操作，切勿发送登录凭据。</p>
   </div>`;
 }
+function canEditHandoff(data) {
+  return !legacyEmail && !!user && data?.handoffRequired === true &&
+    data.handoffEditable === true && !data.statusReadFailed &&
+    ["paid", "processing"].includes(data.stage);
+}
+function handoffPanel(data) {
+  if (legacyEmail || !user || !["paid", "processing", "done"].includes(data.stage)) return "";
+  const editable = canEditHandoff(data), saved = data.handoff;
+  const [label, next] = deliveryCopy[data.deliveryState] || deliveryCopy.waiting;
+  const summary = `<div class="handoff-status" role="status"><b>${label}</b><p>${next}</p></div>`;
+  if (!editable) {
+    handoffDraft = null;
+    return `<section class="account-target"><h2>办理账号确认</h2>${saved ? `<p>已确认：<strong>${esc(saved.emailHint)}</strong> · ${esc(subscriptions[saved.subscription])}</p><p class="hint">确认信息已锁定。更正或交付问题请请求本单客服。</p>` : '<p>暂不能修改账号信息，请刷新进度或请求本单客服核对。</p>'}${summary}</section>`;
+  }
+  if (!handoffDraft || handoffDraft.orderId !== data.orderId || handoffDraft.revision !== (saved?.revision ?? 0)) handoffDraft = {
+    orderId: data.orderId, revision: saved?.revision ?? 0,
+    choice: saved?.same === false ? "different" : "same", email: "",
+    subscription: saved?.subscription || "", confirmed: false,
+  };
+  const d = handoffDraft;
+  return `<section class="account-target"><h2>${saved ? "办理资料已提交" : "确认办理账号"}</h2>
+    ${saved ? `<p><strong>${esc(saved.emailHint)}</strong> · ${esc(subscriptions[saved.subscription])}</p>
+      <details class="handoff-edit" ${d.editing ? "open" : ""}><summary>修改办理资料</summary>
+      ${saved.same ? "" : '<p class="hint">如需修改，请重新填写完整的办理账号邮箱。</p>'}` : ""}
+    <p>本次办理 <strong>${esc(webTitles.get(data.service))}</strong> · ${selectionLabel(data.fulfillment?.region,data.fulfillment?.purpose)}</p>
+    <form id="handoff-form" method="post">
+      <fieldset><legend>办理账号</legend><label class="handoff-option"><input type="radio" name="targetChoice" value="same" ${d.choice === "same" ? "checked" : ""}>下单邮箱对应的账号 ${esc(data.targetHint)}</label>
+      <label class="handoff-option"><input type="radio" name="targetChoice" value="different" ${d.choice === "different" ? "checked" : ""}>其他账号邮箱</label>
+      <label class="handoff-email" ${d.choice === "same" ? "hidden" : ""}>实际账号邮箱<input type="email" name="targetEmail" maxlength="254" autocomplete="off" value="${esc(d.email)}" ${d.choice === "different" ? "required" : "disabled"} placeholder="请输入实际办理账号的邮箱"></label></fieldset>
+      <label>当前会员状态<select name="subscription" required><option value="">请选择</option>${Object.entries(subscriptions).map(([value, text]) => `<option value="${value}" ${d.subscription === value ? "selected" : ""}>${text}</option>`).join("")}</select></label>
+      <label class="handoff-option handoff-consent"><input name="confirmed" type="checkbox" required ${d.confirmed ? "checked" : ""}>我确认这是本人或已获授权的账号，并已核对本单套餐及适用地区。</label>
+      <p class="hint">请勿提交 Session、密码或验证码。需要登录或验证时，仅由你本人在自己的设备上操作。客服生成办理单前可修改。</p>
+      <button type="submit" class="btn">${saved ? "保存修改" : "确认并提交"}</button>
+    </form>${saved ? "</details>" : ""}${summary}</section>`;
+}
+function captureHandoff() {
+  const form = document.getElementById("handoff-form");
+  if (!form || !handoffDraft) return;
+  handoffDraft.choice = form.elements.namedItem("targetChoice").value;
+  handoffDraft.editing = form.closest("details")?.open;
+  handoffDraft.email = form.elements.namedItem("targetEmail").value;
+  handoffDraft.subscription = form.elements.namedItem("subscription").value;
+  handoffDraft.confirmed = form.elements.namedItem("confirmed").checked;
+}
 function fulfillmentPanel(data) {
   const f = data.fulfillment;
-  if (!f) return "";
+  if (!f) return redemptionPanel(data);
   const paid = ["paid", "processing", "done"].includes(data.stage);
   const summary = `<p>${selectionLabel(f.region, f.purpose)}</p>`;
   const canClaim = paid && f.claimState === "ready" && !f.autoSubmit && f.cdk && !legacyEmail;
   return `<section class="fulfillment" data-claim-state="${f.claimState}">${summary}
-    ${canClaim ? `<div class="claim-code"><code>${esc(f.cdk)}</code>${copy(f.cdk, "复制办理码")}</div>${act("claim", "一键提交办理", "btn wide")}` : accountTargetPanel(data)}
+    ${redemptionState(data) ? `${accountTargetPanel(data)}${redemptionPanel(data)}` : canClaim ? `<div class="claim-code"><code>${esc(f.cdk)}</code>${copy(f.cdk, "复制办理码")}</div>${act("claim", "一键提交办理", "btn wide")}` : accountTargetPanel(data)}
   </section>`;
 }
 function renderProgress(data, auto) {
+  captureHandoff();
+  captureRedemption();
+  const focused = document.activeElement?.closest("#handoff-form, #redemption-form") ? document.activeElement : null;
+  const focusForm = focused?.form?.id;
+  const focusName = focused?.name, selectionStart = focused?.selectionStart, selectionEnd = focused?.selectionEnd;
   const { stage, service, price, paymentUrl, supportRequested } = data;
   const automatic = autoMode(data.paymentMode);
   const hosted = typeof paymentUrl === "string" && paymentUrl.startsWith("https://ai.thelinkfx.com/api/zpay/pay/");
@@ -571,6 +692,12 @@ function renderProgress(data, auto) {
     [label, description] = ["正在办理", "客服已接单，完成后会在这里更新。"];
   if (stage === "done")
     [label, description] = ["办理完成", deliveryGuide(service)];
+  if (canEditHandoff(data) && !data.handoff)
+    [label, description] = ["已收款 · 待确认账号", "请在下方确认办理账号、会员状态和授权，方便客服核对。"];
+  else if (data.handoffRequired && stage === "processing" && ["submitted", "hold"].includes(data.deliveryState))
+    [label, description] = deliveryCopy[data.deliveryState];
+  if (redemptionState(data) && ["paid", "processing", "done"].includes(stage))
+    [label, description] = data.deliveryState === "hold" ? deliveryCopy.hold : redemptionCopy[data.redemption.phase];
   const progress = ["pending", "awaiting_payment", "reported", "paid", "processing", "done"].indexOf(stage);
   frame(
     `<div class="crumb">${act(legacyEmail ? "legacy" : "orders", "‹　返回查单")}<span>/</span>订单详情</div>
@@ -590,6 +717,13 @@ function renderProgress(data, auto) {
     <p class="hint">无需提供密码或验证码。</p></aside></div>`,
     !auto,
   );
+  if (focusName && auto) {
+    const field = document.getElementById(focusForm)?.elements.namedItem(focusName);
+    if (field?.focus) {
+      field.focus({ preventScroll: true });
+      if (selectionStart != null && field.type !== "email") field.setSelectionRange?.(selectionStart, selectionEnd);
+    }
+  }
   if (pay && !linkOnly) {
     const node = document.getElementById("qr");
     import("./order-qr.js?v=f3a41e4b99f4")
@@ -611,6 +745,8 @@ function canRequestQr(data) {
 function resetProgress() {
   clearTimeout(timer);
   last = null;
+  handoffDraft = null;
+  redemptionDraft = null;
 }
 function schedule() {
   clearTimeout(timer);
@@ -755,6 +891,76 @@ async function perform(task) {
 }
 async function finishForm(form) {
   const read = (name) => form.elements.namedItem(name).value.trim();
+  if (form.id === "redemption-form") {
+    if (!canReportRedemption(last) || last.orderId !== orderId || !form.isConnected) return;
+    captureRedemption();
+    const reference = read("reference"), revision = last.redemption.revision, requestedId = orderId;
+    if (!validRedemptionReference(reference)) return say("请仅填写不含秘密的渠道业务单号，勿提交登录资料、链接或兑换码。");
+    const key = ++epoch;
+    clearTimeout(timer);
+    form.querySelector('button[type="submit"]').disabled = true;
+    try {
+      const data = await api("status", { orderId: requestedId, action: "redeem_report", reference, revision });
+      if (key !== epoch || page !== "status" || orderId !== requestedId) return;
+      if (!validStatus(data, requestedId)) throw Error("status");
+      form.remove();
+      redemptionDraft = null;
+      last = data;
+      renderProgress(data, true);
+      say("业务单号已提交，等待客服人工核对。");
+    } catch (error) {
+      if (key !== epoch || page !== "status" || orderId !== requestedId) return;
+      if (error.status === 409) {
+        form.remove(); redemptionDraft = null;
+        await progress("read", true);
+        return say("办理进度已更新，请核对最新状态后再操作。");
+      }
+      throw error;
+    } finally {
+      if (key === epoch && page === "status") {
+        form.querySelector('button[type="submit"]').disabled = false;
+        schedule();
+      }
+    }
+    return;
+  }
+  if (form.id === "handoff-form") {
+    if (!canEditHandoff(last) || last.orderId !== orderId || !form.isConnected) return;
+    captureHandoff();
+    const d = { ...handoffDraft }, requestedId = orderId;
+    if (!d.confirmed || !Object.hasOwn(subscriptions, d.subscription)) return;
+    if (d.choice === "different" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(d.email.trim()))
+      return say("请核对实际办理账号的完整邮箱。");
+    const key = ++epoch;
+    clearTimeout(timer);
+    form.querySelector('button[type="submit"]').disabled = true;
+    try {
+      const data = await api("status", { orderId: requestedId, action: "handoff", targetEmail: d.choice === "same" ? "same" : d.email.trim(), subscription: d.subscription, confirmed: true, revision: d.revision });
+      if (key !== epoch || page !== "status" || orderId !== requestedId) return;
+      if (!validStatus(data, requestedId)) throw Error("status");
+      // Discard the full typed email once the server has accepted the handoff.
+      document.getElementById("handoff-form")?.remove();
+      handoffDraft = null;
+      last = data;
+      renderProgress(data, true);
+      say("账号确认已保存，请留意订单进度。");
+    } catch (error) {
+      if (key !== epoch || page !== "status" || orderId !== requestedId) return;
+      if (error.status === 409) {
+        document.getElementById("handoff-form")?.remove();
+        handoffDraft = null;
+        await progress("read", true);
+        return say("办理信息已更新，请核对最新状态后重新确认。需更正时请请求客服。");
+      }
+      throw error;
+    } finally {
+      if (key === epoch && page === "status") {
+        form.querySelector('button[type="submit"]').disabled = false;
+        schedule();
+      }
+    }
+    return;
+  }
   if (form.id === "register" || form.id === "login") {
     const data = {
       username: read("username"),
@@ -889,6 +1095,8 @@ async function click(node) {
     return show("catalog");
   }
   if (order && validId.test(order)) {
+    handoffDraft = null;
+    redemptionDraft = null;
     orderId = order;
     legacyEmail = "";
     return progress("read");
@@ -989,6 +1197,20 @@ document.addEventListener("submit", (ev) => {
   ev.preventDefault();
   if (ev.target.checkValidity()) void perform(() => finishForm(ev.target));
 });
+document.addEventListener("input", (ev) => {
+  if (ev.target.closest("#handoff-form")) captureHandoff();
+  if (ev.target.closest("#redemption-form")) captureRedemption();
+});
+document.addEventListener("change", (ev) => {
+  const form = ev.target.closest("#handoff-form");
+  if (!form) return;
+  captureHandoff();
+  const different = handoffDraft.choice === "different";
+  const field = form.elements.namedItem("targetEmail");
+  field.disabled = !different;
+  field.required = different;
+  field.closest("label").hidden = !different;
+});
 document.addEventListener("click", (ev) => {
   const node = ev.target.closest(
     "[data-go],[data-order],[data-copy],[data-item],[data-filter],[data-region],[data-purpose]",
@@ -999,7 +1221,7 @@ document.addEventListener("click", (ev) => {
   void perform(() => click(node));
 });
 window.addEventListener("popstate", () => {
-  if (!busy) void restore().catch(failed);
+  if (!busy || document.querySelector("#handoff-form, #redemption-form")) void restore().catch(failed);
 });
 window.addEventListener("pagehide", () => {
   ++epoch;
