@@ -69,12 +69,18 @@ async function scenario() {
       assert.equal(r.status,ok?200:400);
       assert.equal(await r.text(),ok?"success":"fail");
     }
-    const owner=client(),staff=client(),buyer=client();
+    const legacyOwner = process.argv.includes("--legacy-owner");
+    const owner=client(),staff=client(),buyer=legacyOwner ? owner : client();
     const account=label=>({username:"offline_"+label,email:label+"@example.invalid",password:randomUUID()});
     assert.equal((await owner.api("register",{...account("owner"),invite})).user.role,"admin");
     const staffInvite=(await owner.api("invite")).invite;
     assert.equal((await staff.api("register",{...account("staff"),invite:staffInvite})).user.role,"staff");
-    assert.equal((await buyer.api("register",account("buyer"))).checkoutMode,"zpay");
+    if (legacyOwner) {
+      assert.ok((await request({op:"legacy_owner"})).ok);
+      const {user}=await buyer.api("session");
+      assert.equal(user.role,"admin");
+      assert.equal(user.email,"");
+    } else assert.equal((await buyer.api("register",account("buyer"))).checkoutMode,"zpay");
     desk=new JSDOM(html("admin.html"),{url:origin+"/admin",pretendToBeVisual:true});
     desk.window.HTMLDialogElement.prototype.showModal = function(){this.open=true;};
     desk.window.HTMLDialogElement.prototype.close = function(){this.open=false;};
@@ -121,12 +127,20 @@ async function scenario() {
     el('[data-go="buy"]').click();
     await until(()=>el("#purchase")&&idle(),"confirmation");
     assert.equal((await buyer.api("orders")).items.length,0,"confirmation waits for consent");
+    const contact=el("#purchase [name=contactEmail]");
+    assert.equal(Boolean(contact),legacyOwner);
+    if (contact) {
+      assert.ok(contact.required);
+      contact.value="owner@example.invalid";
+    }
     el('#purchase input[name="consent"]').checked=true;
     el("#purchase").dispatchEvent(new window.Event("submit",{bubbles:true,cancelable:true}));
     await until(()=>el("#qr svg path")&&idle(),"signed QR");
     assert.ok(!el('[data-go="reported"]'));
     assert.ok(el('[data-go="pay"]'));
     const list=(await buyer.api("orders")).items;
+    assert.equal(sent[0].contactEmail,legacyOwner ? "owner@example.invalid" : undefined);
+    if (legacyOwner) assert.equal((await buyer.api("session")).user.email,"owner@example.invalid");
     assert.equal(list.length,1);
     const id=list[0].orderId;
     if(decodeQR) {

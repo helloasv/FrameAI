@@ -9,6 +9,8 @@
 
 官网按品牌展示会员及地区起价。v9 订单服务新增网站专属的注册指导，保留历史回执和管理员定价。16 款商品显示服务范围、核对步骤和售后说明。仅 ChatGPT 会员分地区。ZPAY 支持指定通道和单层封装查单响应，离线验证扫码内容、自动核销、客服提醒、补查和人工交付。默认仍由客服核账。Windows 公测 5、对应源码与校验文件继续使用原发布版本。网站单独通过 main 与 website 分支同步，变更见 [网站发布说明](website/README.md)。
 
+网站订单服务 v9 补丁允许未登记邮箱的账号在确认订单时补填一次并随订单保存，无需迁移。先部署后端再发布网页。用临时空邮箱管理员账号补测下单、重试、查单和收款通知。
+
 ## Windows x64 命令行构建
 
 使用 Node 24、pnpm 10.12.3、Windows MSVC 与 Windows SDK。上游固定工具链见 `rust-toolchain.toml`，本次本地验证使用 Rust 1.100.1 MSVC。请先安装 Microsoft Edge WebView2 运行时。不要对生产账户执行测试。
@@ -23,6 +25,7 @@ node website/checkout.integration.cjs
 python -m pip install -r booking/requirements-payments.txt
 node website/alipay.integration.cjs
 node website/zpay.integration.cjs
+node website/zpay.integration.cjs --legacy-owner
 node --test website/admin.test.cjs website/store-payment.test.cjs
 node website/portal.integration.cjs
 python -m unittest discover -s booking -p "test_*.py" -v

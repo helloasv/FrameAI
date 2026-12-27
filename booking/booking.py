@@ -535,12 +535,28 @@ class Store:
         finally:
             db.close()
 
-    def create(self, value, owner=None, *, client_ip=None):
+    def create(self, value, owner=None, *, client_ip=None, contact_email=None):
         choice = checked_selection(value["selection"]) if "selection" in value else None
         if choice and (not owner or value["service"] not in MEMBERSHIPS or value.get("expectedPrice") is None):
             raise PortalError(400, "invalid_selection")
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
+            if contact_email is not None:
+                try:
+                    validate_email(contact_email)
+                except InvalidBooking:
+                    raise PortalError(400, "invalid_contact") from None
+                account = db.execute("SELECT email FROM portal_users WHERE user_id=?", (owner,)).fetchone()
+                if account is None:
+                    raise PortalError(401, "authentication_required")
+                if account["email"] and account["email"] != contact_email:
+                    raise PortalError(409, "contact_changed")
+                if value["email"] != contact_email or value.get("consent") is not True:
+                    raise PortalError(400, "invalid_contact")
+                # The first binding commits with the order. The write lock makes
+                # concurrent checkouts observe the winner before checking again.
+                if not account["email"]:
+                    db.execute("UPDATE portal_users SET email=? WHERE user_id=? AND email=''", (contact_email, owner))
             old = db.execute("SELECT * FROM orders WHERE request_id=?", (value["requestId"],)).fetchone()
             if old:
                 binding = db.execute("SELECT user_id FROM portal_order_owners WHERE order_id=?", (old["order_id"],)).fetchone()
@@ -1325,14 +1341,26 @@ class Handler(http.server.BaseHTTPRequestHandler):
             fields(value, ("orderId", "cdk"))
             return self.send_json(200, store.claim(user["user_id"], value["orderId"], value["cdk"]))
         if route == "purchase":
-            fields(value, ("requestId", "service", "expectedPrice", "consent"), ("selection",))
+            fields(value, ("requestId", "service", "expectedPrice", "consent"), ("selection", "contactEmail"))
             selection = checked_selection(value.pop("selection")) if "selection" in value else None
-            purchase = validate(json.dumps(dict(value, email=user["email"])).encode("utf-8"))
+            contact_email = None
+            if "contactEmail" in value:
+                contact_email = value.pop("contactEmail")
+                try:
+                    validate_email(contact_email)
+                except InvalidBooking:
+                    raise PortalError(400, "invalid_contact") from None
+                if user["email"] and user["email"] != contact_email:
+                    raise PortalError(409, "contact_changed")
+            elif not user["email"]:
+                raise PortalError(400, "contact_required")
+            purchase = validate(json.dumps(dict(value, email=contact_email if contact_email is not None else user["email"])).encode("utf-8"))
             if selection:
                 purchase["selection"] = selection
             # Dedicated header is overwritten, not appended, by the trusted local proxy.
             ips = self.headers.get_all("X-FrameAI-Client-IP", [])
-            result, created = store.create(purchase, user["user_id"], client_ip=ips[0] if len(ips) == 1 else None)
+            result, created = store.create(purchase, user["user_id"], client_ip=ips[0] if len(ips) == 1 else None,
+                                           contact_email=contact_email)
             return self.send_json(201 if created else 200, result)
         if route == "orders":
             fields(value, ())

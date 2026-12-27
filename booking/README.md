@@ -1,5 +1,7 @@
 # FrameAI orders · v9
 
+For an authenticated account without a saved contact address, the purchase endpoint accepts `contactEmail` with the usual order consent. The initial address and order commit together. Checkout cannot overwrite an existing address. Replaying the original request with the same address and request ID returns the original receipt. Login, ownership and legacy lookup rules are unchanged.
+
 Python 3.10+ with local SQLite, bound to 127.0.0.1:18761 behind Nginx. Customers can submit an order, look up its progress, request support or report a payment. Manual payment remains the default. Either the optional [Alipay adapter](ALIPAY.md) or [ZPAY adapter](ZPAY.md) creates an order-specific QR, verifies settlement and reports work to staff. There is no provider sign-in, automatic email or third-party fulfilment. Keep the database, contacts, order links, receipts and credentials out of source and logs.
 
 ## Website accounts and workbench

@@ -65,6 +65,11 @@ def fake_transport(url, body, *, timeout, max_bytes):
 
 def simulate(store, req):
     with store.connection() as db:
+        if req["op"] == "legacy_owner":
+            # Only in this disposable fixture. Older provisioned admins may lack email.
+            changed = db.execute("UPDATE portal_users SET email='' WHERE role='admin' AND username='offline_owner'")
+            assert changed.rowcount == 1
+            return {"ok": True}
         no = db.execute("SELECT out_trade_no FROM payment_intents WHERE order_id=?", (req["id"],)).fetchone()[0]
         txn = transactions[no]
         if req["op"] == "decode":
