@@ -375,6 +375,39 @@ test("only five ChatGPT subscriptions accept regions; other memberships ignore s
   }
 });
 
+test("homepage links all plans at their own minimum and selection sets the payable total", async (t) => {
+  const f = await fixture(t, "manual");
+  const minimums = new Map();
+  for (const [id, terms] of f.state.offers) {
+    if (!id.startsWith("chatgpt-")) continue;
+    const low = 101 + minimums.size;
+    minimums.set(id, low);
+    f.state.offers.set(id, { ...terms, regions: [{ region: "PH", price: low + 30 }, { region: "EG", price: low }] });
+  }
+  await f.click('[data-go="catalog"]');
+  const home = async () => {
+    f.win.history.replaceState(null, "", "/");
+    f.win.dispatchEvent(new f.win.PopStateEvent("popstate"));
+    await tick();
+  };
+  await home();
+  assert.equal(f.doc.querySelectorAll(".picks [data-item]").length, 12);
+  assert.equal(f.doc.querySelectorAll(".extras [data-item]").length, 3);
+  assert.equal(f.doc.querySelectorAll(".picks .price-region").length, 5);
+  assert.equal(f.doc.querySelector('.picks [data-item="claude-pro"] b').textContent, "¥139");
+  for (const [id, low] of minimums) {
+    const link = `.picks [data-item="${id}"]`;
+    assert.equal(f.doc.querySelector(link + " b").textContent, `¥${low} 起埃及 · 最低价`);
+    await f.click(link);
+    assert.equal(f.doc.querySelector("[data-region][aria-pressed=true]"), null);
+    await f.click('[data-region="PH"]');
+    assert.equal(f.doc.querySelector(".total").textContent, "¥" + (low + 30));
+    await f.click('[data-region="EG"]');
+    assert.equal(f.doc.querySelector(".total").textContent, "¥" + low);
+    await home();
+  }
+});
+
 test("lowest visible region uses payable totals, PH breaks ties, and no price picks a billing region", async (t) => {
   const terms = { ...offer, regions: [{ region: "US", price: 120 }, { region: "PH", price: 120 }, { region: "JP", price: 180 }] };
   const f = await fixture(t, "manual", {}, terms);

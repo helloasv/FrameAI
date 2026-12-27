@@ -4,7 +4,6 @@ const root = document.getElementById("membership");
 const identity = document.getElementById("identity");
 const notice = document.getElementById("notice");
 const params = new URLSearchParams(location.search);
-const features = ["chatgpt-plus", "claude-pro", "google-pro"];
 const labels = {
   all: "全部",
   chatgpt: "ChatGPT",
@@ -266,11 +265,27 @@ function frame(content, focus = true) {
     document.documentElement.scrollTop = 0;
   }
 }
+function priceLink(id, label) {
+  return `<a class="price-link" href="?service=${id}#catalog" data-item="${id}">
+    <span>${label}</span><span class="cost"><b>${cardPrice(id)}${lowestRegion(id)}</b><span aria-hidden="true">›</span></span>
+  </a>`;
+}
 function home() {
+  const ids = [...titles.keys()];
+  const panels = ["chatgpt", "claude", "google"].map((key) => {
+    const plans = ids.filter((id) => cat(id) === key);
+    const brand = providers[key][0];
+    return `<section class="plan-panel ${key}" aria-labelledby="brand-${key}">
+      <div class="cover">${artwork(plans[0], true)}<span>1 个月</span></div>
+      <h2 id="brand-${key}">${icon(plans[0])}${brand}</h2>
+      ${plans.map((id) => priceLink(id, titles.get(id).replace(brand + " ", ""))).join("")}
+    </section>`;
+  });
   return `<header class="shop-intro"><div><span class="kicker">FRAMEAI　/　会员商店</span>
-    <h1>选好会员，交给我们办。</h1></div>
+    <h1>选择你的 AI 会员</h1></div>
     ${act("catalog", "查看全部商品　→", "outline")}</header>
-    <section class="grid picks" aria-label="会员精选">${features.map(product).join("")}</section>
+    <div class="grid picks">${panels.join("")}</div>
+    <section class="extras" aria-label="点数与指导">${ids.filter((id) => !membership(id)).map((id) => priceLink(id, titles.get(id))).join("")}</section>
     <div class="strip"><img src="/logo.svg" width="40" height="40" alt=""><div><strong>FrameAI 桌面端</strong><p>免费开源，一处管理常用 AI 工具与用量。</p></div><a class="link" href="downloads/FrameAI-CC-4.0.62-win-x64.zip" download>下载 Windows 版 ↓</a></div>`;
 }
 function catalog() {

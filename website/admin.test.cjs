@@ -85,6 +85,8 @@ async function fixture(
             contact: state.contact,
           },
         };
+      else if (url.endsWith("/price") && body.action === "pricing")
+        result = { body: syntheticPricing() };
       else if (url.endsWith("/logout"))
         result = { body: { ...account(role), user: null } };
       else if (url.endsWith("/invite"))
@@ -306,9 +308,10 @@ test("admin can change future prices and contact, and generate an invite", async
   f.input("#price-form [name=price]", "");
   await f.submit("#price-form");
   await f.click("#confirm-yes");
-  assert.deepEqual(f.calls.find((x) => x.url.endsWith("/price")).body, {
+  assert.deepEqual(f.calls.find((x) => x.url.endsWith("/price") && !x.body.action).body, {
     service: "chatgpt-plus",
     price: null,
+    revision: "synthetic-v1",
   });
   assert.match(f.get("#current-price").textContent, /当前售价：询价/);
   assert.equal(f.get("#quote-form [name=amount]").value, "155");
@@ -446,8 +449,12 @@ test("saving a price reloads catalog and ignores an older catalog response", asy
   });
   f.input("#price-form [name=price]", "145");
   await f.submit("#price-form");
+  assert.equal(f.get("dialog").open, false);
+  assert.match(f.get("#message").textContent, /版本尚未加载/);
+  await f.click("#pricing-entry");
+  await f.submit("#price-form");
   await f.click("#confirm-yes");
-  assert.equal(reads, 2);
+  assert.equal(reads, 3);
   assert.match(f.get("#current-price").textContent, /当前售价：¥145/);
   release({ body: { items: [{ id: "chatgpt-plus", price: 139 }] } });
   await tick();
@@ -697,12 +704,13 @@ test("admin edits per-product included fee and regional totals without changing 
     fee: 0,
     minutes: 45,
     regions: [{ region: "PH", price: 165 }],
+    revision: "synthetic-v1",
   });
   assert.match(f.get("#current-price").textContent, /¥150/);
   assert.equal(f.get("#offer-form [name=region-US]").value, "");
   assert.equal(f.calls.filter((c) => c.url === "/api/catalog").length, 2);
   assert.equal(
-    f.calls.some((c) => c.url.endsWith("/price")),
+    f.calls.some((c) => c.url.endsWith("/price") && c.body.action !== "pricing"),
     false,
   );
 });
@@ -996,7 +1004,7 @@ test("only ChatGPT offers render and submit regions, including after switching p
     assert.doesNotMatch(f.get("#confirm-copy").textContent, /地区|标准价|默认/);
     await f.click("#confirm-yes");
     assert.deepEqual(f.calls.filter((c) => c.url.endsWith("/offer")).at(-1).body, {
-      service: id, fee: 8, minutes: 45, regions: [],
+      service: id, fee: 8, minutes: 45, regions: [], revision: "synthetic-v1",
     });
     assert.equal(f.get("#detail dl").textContent, historical);
   }
@@ -1007,7 +1015,7 @@ test("only ChatGPT offers render and submit regions, including after switching p
   await f.submit("#offer-form");
   await f.click("#confirm-yes");
   assert.deepEqual(f.calls.filter((c) => c.url.endsWith("/offer")).at(-1).body.regions, offer.regions);
-  assert.equal(f.calls.some((c) => c.url.endsWith("/price")), false);
+  assert.equal(f.calls.some((c) => c.url.endsWith("/price") && c.body.action !== "pricing"), false);
 });
 
 test("stale non-ChatGPT regional fields do not prevent editing its single price offer", async (t) => {
@@ -1033,4 +1041,221 @@ test("owner profile accepts empty contact and normal login uses reusable credent
   assert.equal(f.get("#register-fields").hidden, true);
   await f.click('[data-mode="register"]');
   assert.equal(f.get("#register-fields").hidden, false);
+});
+
+const syntheticPricing = () => ({
+  revision: 'synthetic-v1',
+  settings: { fx: 7, fundingPct: 2, serviceUsd: 1, cardUsd: 1, collectionCny: 1, collectionPct: 2 },
+  rows: [
+    { service: 'chatgpt-plus', region: 'US', price: 100, costUsd: 10, commissionCny: 3 },
+    { service: 'chatgpt-go', region: 'PH', price: 50, costUsd: null, commissionCny: 0 },
+    { service: 'claude-pro', region: 'default', price: 200, costUsd: 20, commissionCny: 2 },
+  ],
+});
+async function pricingFixture(t, handler) {
+  let stored = syntheticPricing();
+  return fixture(t, { role: 'admin', handler: async (url, body) => {
+    const override = handler && await handler(url, body);
+    if (override) return override;
+    if (url.endsWith('/price') && body.action === 'pricing') return { body: stored };
+    if (url.endsWith('/price') && body.action === 'savePricing') {
+      stored = { ...body, revision: 'synthetic-v2' };
+      return { body: stored };
+    }
+  } });
+}
+
+test('pricing calculator uses final half-up cents, grossed funding and one commission', async () => {
+  const { calculatePricing } = await modulePromise;
+  const data = syntheticPricing();
+  const result = calculatePricing(data.settings, data.rows[0]);
+  assert.equal(result.cost, 91.71);
+  assert.equal(result.profit, 8.29);
+  assert.equal(result.breakEven, 91.55);
+  assert.equal(calculatePricing({ ...data.settings, fx: null }, data.rows[0]), null);
+  assert.equal(calculatePricing(data.settings, data.rows[1]), null);
+  assert.equal(calculatePricing({ fx: 1, fundingPct: 0, serviceUsd: 0, cardUsd: 0, collectionCny: 0, collectionPct: 1 }, { costUsd: 0, price: 1, commissionCny: 0 }).cost, 0.01);
+});
+
+test('pricing loads only for admins and edits stay local across polling and filtering until confirmed save', async (t) => {
+  const staff = await fixture(t);
+  assert.equal(staff.get('#pricing-entry'), null);
+  const f = await pricingFixture(t);
+  assert.equal(f.get('#pricing-panel').hidden, true);
+  await f.click('#pricing-entry');
+  assert.equal(f.get('#pricing-rows').children.length, 3);
+  assert.match(f.get('#pricing-rows').textContent, /统一价/);
+  const before = f.calls.length;
+  f.input('#pricing-fx', '8.123456');
+  f.input('#pricing-rows [data-field=price]', '90');
+  assert.equal(f.calls.length, before);
+  assert.match(f.get('#pricing-status').textContent, /草稿/);
+  assert.match(f.get('#pricing-summary').textContent, /1 项估算亏损.*1 项成本未知/);
+  await f.poll();
+  assert.equal(f.get('#pricing-fx').value, '8.123456');
+  assert.equal(f.get('#pricing-rows [data-field=price]').value, '90');
+  f.get('#pricing-region').value = 'default';
+  f.get('#pricing-region').dispatchEvent(new f.win.Event('change'));
+  assert.equal(f.get('#pricing-rows').children.length, 1);
+  await f.submit('#pricing-form');
+  assert.equal(f.calls.some(c => c.body?.action === 'savePricing'), false);
+  await f.click('#confirm-yes');
+  const saved = f.calls.find(c => c.body?.action === 'savePricing').body;
+  assert.equal(saved.revision, 'synthetic-v1');
+  assert.equal(saved.rows.length, 3);
+  assert.equal(saved.rows[0].price, 90);
+  assert.equal(saved.settings.fx, 8.123456);
+  assert.match(f.get('#pricing-status').textContent, /保存版本/);
+});
+
+test('pricing validates decimals, rates and service fee without sending invalid changes', async (t) => {
+  const f = await pricingFixture(t);
+  await f.click('#pricing-entry');
+  for (const [selector, value] of [['#pricing-fx', '1.1234567'], ['#pricing-fundingPct', '100'], ['#pricing-serviceUsd', '1e2'], ['#pricing-rows [data-field=price]', '3.5']]) {
+    f.input(selector, value);
+    await f.submit('#pricing-form');
+    assert.equal(f.get('dialog').open, false);
+  }
+  assert.equal(f.calls.some(c => c.body?.action === 'savePricing'), false);
+});
+
+test('pricing conflict retains drafts, rejects changed confirmation and explicitly confirms reload', async (t) => {
+  const f = await pricingFixture(t, async (url, body) => body?.action === 'savePricing' ? { status: 409, body: { error: 'pricing_changed' } } : undefined);
+  await f.click('#pricing-entry');
+  f.input('#pricing-fx', '8');
+  await f.submit('#pricing-form');
+  f.input('#pricing-fx', '9');
+  await f.click('#confirm-yes');
+  assert.equal(f.calls.some(c => c.body?.action === 'savePricing'), false);
+  await f.submit('#pricing-form');
+  await f.click('#confirm-yes');
+  assert.match(f.get('#message').textContent, /草稿仍保留/);
+  assert.equal(f.get('#pricing-fx').value, '9');
+  await f.click('#pricing-reload');
+  assert.equal(f.get('dialog').open, true);
+  await f.click('#confirm-cancel');
+  assert.equal(f.get('#pricing-fx').value, '9');
+  await f.click('#pricing-reload');
+  await f.click('#confirm-yes');
+  assert.equal(f.get('#pricing-fx').value, '7');
+});
+
+test('pricing draft blocks legacy edits, saved revision guards legacy price and refreshes calculator', async (t) => {
+  const f = await pricingFixture(t);
+  await f.click('#pricing-entry');
+  f.input('#pricing-fx', '8');
+  f.input('#price-form [name=price]', '101');
+  await f.submit('#price-form');
+  assert.equal(f.get('dialog').open, false);
+  await f.submit('#pricing-form');
+  await f.click('#confirm-yes');
+  await f.submit('#price-form');
+  await f.click('#confirm-yes');
+  assert.equal(f.calls.find(c => c.body?.service === 'chatgpt-plus' && c.url.endsWith('/price')).body.revision, 'synthetic-v2');
+  assert.equal(f.calls.filter(c => c.body?.action === 'pricing').length, 3);
+});
+
+test('order profit is admin-only estimated snapshot, missing history is unknown and logout clears pricing', async (t) => {
+  const queue = [order({ profit: { costCny: 150, commissionCny: 5, profitCny: -11, marginPct: -7.91 } })];
+  const staff = await fixture(t, { queue });
+  await staff.click('.order-open');
+  assert.equal(staff.get('.profit-snapshot'), null);
+  const f = await fixture(t, { role: 'admin', queue });
+  await f.click('.order-open');
+  assert.match(f.get('.profit-snapshot').textContent, /下单时估算快照（非实际核账）.*150.00.*已含佣金.*5.00.*-11.00/);
+  assert.ok(f.get('.profit-snapshot').classList.contains('loss'));
+  f.state.queue = [order()];
+  await f.poll();
+  assert.match(f.get('.profit-snapshot').textContent, /历史订单没有完整成本快照/);
+  await f.click('#identity button');
+  assert.equal(f.get('#pricing-panel'), null);
+  assert.equal(f.get('.profit-snapshot'), null);
+});
+
+test('pricing renders the complete five-tier eight-region matrix with reversible selectors', async (t) => {
+  const tiers = ['chatgpt-plus', 'chatgpt-go', 'chatgpt-pro-100', 'chatgpt-pro-200', 'chatgpt-pro-500'];
+  const codes = ['PH', 'US', 'CL', 'JP', 'EG', 'DE', 'MX', 'SE'];
+  const matrix = { ...syntheticPricing(), rows: tiers.flatMap(service => codes.map(region => ({ service, region, price: 100, costUsd: null, commissionCny: 0 }))) };
+  const f = await pricingFixture(t, async (url, body) => body?.action === 'pricing' ? { body: matrix } : undefined);
+  await f.click('#pricing-entry');
+  assert.equal(f.get('#pricing-rows').children.length, 40);
+  f.get('#pricing-service').value = tiers[2];
+  f.get('#pricing-service').dispatchEvent(new f.win.Event('change'));
+  assert.equal(f.get('#pricing-rows').children.length, 8);
+  f.get('#pricing-region').value = 'JP';
+  f.get('#pricing-region').dispatchEvent(new f.win.Event('change'));
+  assert.equal(f.get('#pricing-rows').children.length, 1);
+  f.input('#pricing-rows [data-field=commissionCny]', '12.34');
+  await f.click('.pricing-heading button');
+  assert.equal(f.get('#pricing-panel').hidden, true);
+  assert.match(f.get('#pricing-entry').textContent, /未保存/);
+  await f.click('#pricing-entry');
+  assert.equal(f.get('#pricing-panel').hidden, false);
+  f.get('#pricing-region').value = '';
+  f.get('#pricing-region').dispatchEvent(new f.win.Event('change'));
+  assert.equal(f.get('#pricing-rows tr[data-index="19"] [data-field=commissionCny]').value, '12.34');
+});
+
+test('late pricing reads cannot overwrite a draft or restore sensitive data after logout', async (t) => {
+  let resolveRead, reads = 0;
+  const f = await pricingFixture(t, async (url, body) => {
+    if (body?.action !== 'pricing') return;
+    if (++reads <= 2) return { body: syntheticPricing() };
+    return new Promise(resolve => { resolveRead = resolve; });
+  });
+  await f.click('#pricing-entry');
+  await f.click('#pricing-reload');
+  f.input('#pricing-fx', '9');
+  resolveRead({ body: { ...syntheticPricing(), settings: { ...syntheticPricing().settings, fx: 5 } } });
+  await tick();
+  assert.equal(f.get('#pricing-fx').value, '9');
+  await f.click('#pricing-reload');
+  await f.click('#confirm-yes');
+  await f.click('#identity button');
+  resolveRead({ body: syntheticPricing() });
+  await tick();
+  assert.equal(f.get('#pricing-panel'), null);
+  assert.equal(f.get('#auth-form') !== null, true);
+});
+
+test('zero costs remain known and exact half-cent costs round up', async () => {
+  const { calculatePricing } = await modulePromise;
+  const settings = { fx: 0.005, fundingPct: 0, serviceUsd: 0, cardUsd: 0, collectionCny: 0, collectionPct: 0 };
+  assert.equal(calculatePricing(settings, { costUsd: 1, price: 1, commissionCny: 0 }).cost, 0.01);
+  assert.equal(calculatePricing(settings, { costUsd: 0, price: 1, commissionCny: 0 }).profit, 1);
+});
+
+test('legacy offer revision follows the catalog rendered after pricing reload', async (t) => {
+  let version = 1;
+  const f = await pricingFixture(t, async (url, body) => {
+    if (body?.action === 'pricing') return { body: { ...syntheticPricing(), revision: `synthetic-v${version}` } };
+    if (url === '/api/catalog') return { body: { items: [{ id: 'chatgpt-plus', price: 200, offer: { ...offer, regions: [{ region: 'US', price: version === 1 ? 180 : 210 }] } }] } };
+  });
+  await tick();
+  assert.equal(f.get('#offer-form [name=region-US]').value, '180');
+  version = 2;
+  await f.click('#pricing-entry');
+  assert.equal(f.get('#offer-form [name=region-US]').value, '210');
+  await f.submit('#offer-form');
+  await f.click('#confirm-yes');
+  const saved = f.calls.find(c => c.url.endsWith('/offer')).body;
+  assert.equal(saved.revision, 'synthetic-v2');
+  assert.equal(saved.regions[0].price, 210);
+});
+
+test('pending pricing save locks selectors and recreated inputs', async (t) => {
+  let release;
+  const f = await pricingFixture(t, async (url, body) => body?.action === 'savePricing' ? new Promise(resolve => { release = () => resolve({ body: { ...body, revision: 'synthetic-v2' } }); }) : undefined);
+  await f.click('#pricing-entry');
+  f.input('#pricing-fx', '8');
+  await f.submit('#pricing-form');
+  await f.click('#confirm-yes');
+  assert.equal(f.get('#pricing-region').disabled, true);
+  assert.equal(f.get('#pricing-fx').disabled, true);
+  f.get('#pricing-region').value = 'default';
+  f.get('#pricing-region').dispatchEvent(new f.win.Event('change'));
+  assert.equal(f.get('#pricing-rows input').disabled, true);
+  release();
+  await tick();
+  assert.equal(f.get('#pricing-region').disabled, false);
 });

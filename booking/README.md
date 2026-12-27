@@ -1,4 +1,4 @@
-# FrameAI orders · v7
+# FrameAI orders · v8
 
 Python 3.10+ with local SQLite, bound to 127.0.0.1:18761 behind Nginx. Customers can submit an order, look up its progress, request support or report a payment. Manual payment remains the default. Either the optional [Alipay adapter](ALIPAY.md) or [ZPAY adapter](ZPAY.md) creates an order-specific QR, verifies settlement and reports work to staff. There is no provider sign-in, automatic email or third-party fulfilment. Keep the database, contacts, order links, receipts and credentials out of source and logs.
 
@@ -99,7 +99,7 @@ Default `FRAMEAI_DB=/var/lib/frameai-booking/orders.sqlite3` is set explicitly i
 both service units. The database is mode 0600 in a mode 0700 directory; SQLite
 journals inherit umask 0077. Do not set the database to a shared directory: the
 application enforces mode 0700 on its direct parent. Code is root-owned and the
-service user cannot edit it. Schema creation and the v7 migration run automatically at startup; review the
+service user cannot edit it. Schema creation and the v8 migration run automatically at startup; review the
 migration and rollback section before upgrading a database with retained orders. Keep SQLite files off NFS/network shares.
 
 Merge `nginx.example.conf` into the existing Nginx configuration: zone directives
@@ -156,3 +156,12 @@ Keep the existing v4 tables and data, add payment_intents with one row per autom
 ## Isolated checks
 
 From the complete project root, run `python -m unittest discover -s booking -p "test_*.py"` under the appropriate test identity and `node website/checkout.integration.cjs`. The latter exercises fifteen product flows with a temporary database, loopback HTTP and intercepted payment navigation. [Sandbox notes](SANDBOX.md) cover the separate synthetic balances. No test confirms actual payment or fulfilment.
+
+
+### v7 to v8 · private pricing
+
+Pause intake and pruning, back up the database and apply the v8 migration. It adds private settings, per-service purchase costs and commissions, and per-order snapshots. Verify the old rows and foreign keys before resuming intake. Keep a compatible v8 service once intake reopens. Only the exact `/api/portal/price` endpoint permits JSON up to 8192 bytes. Update the reverse proxy with the corresponding location in `nginx.example.conf`.
+
+Administrators POST `{"action":"pricing"}` to that endpoint and submit the returned revision, settings and complete set of rows with `action` set to `savePricing`. A conflict returns HTTP 409 and requires reloading. The legacy price and offer forms also accept a revision. Each enabled regional price has one row. Other priced services have one default row. Disabled regions are excluded. Existing default desktop prices remain separate where regional pricing is active.
+
+Rates are percentage points. The exchange rate is CNY per USD. Costs and commissions are rounded together once to cents, then subtracted from the inclusive total. The customer-facing service fee is already part of that total. Inputs default to unknown exchange rate and purchase costs, with zero allowances. Configure them in the administrator workbench. Do not commit real values or publish private calculation outputs. Only the administrator queue can include an estimated contribution. Orders without complete inputs at creation have no snapshot. Deleting an order deletes its snapshot.

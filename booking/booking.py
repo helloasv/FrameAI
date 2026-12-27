@@ -2,6 +2,7 @@
 """Loopback booking service, authenticated portal and restricted CLI (Python 3.10+)."""
 import argparse
 import contextlib
+from decimal import Decimal, ROUND_HALF_UP
 import hashlib
 import hmac
 import http.server
@@ -26,7 +27,7 @@ SERVICE_IDS = (
 )
 GUIDANCE_IDS = {"install", "setup"}
 SERVICES = {service: (service, {"install": 29, "setup": 59}.get(service)) for service in SERVICE_IDS}
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 MEMBERSHIPS = set(SERVICE_IDS) - GUIDANCE_IDS - {"codex-credits"}
 CHATGPT_MEMBERSHIPS = {"chatgpt-plus", "chatgpt-pro-100", "chatgpt-pro-200", "chatgpt-pro-500", "chatgpt-go"}
 REGIONS = ("US", "PH", "CL", "JP", "EG", "DE", "MX", "SE")
@@ -36,6 +37,8 @@ PAYMENT_LIFETIME_SECONDS = 900
 PAYMENT_RECONCILE_SECONDS = 86400
 MAX_NOTIFY_BODY = 32768
 MAX_BODY = 1024
+MAX_PRICING_BODY = 8192
+PRICING_SETTINGS = ("fx", "fundingPct", "serviceUsd", "cardUsd", "collectionCny", "collectionPct")
 RETENTION_SECONDS = 30 * 86400
 SESSION_SECONDS = 12 * 3600
 INVITE_SECONDS = 3600
@@ -295,6 +298,17 @@ class Store:
             if version < 7:
                 db.execute("""ALTER TABLE fulfillments ADD COLUMN auto_submit INTEGER NOT NULL
                     DEFAULT 0 CHECK(auto_submit IN (0,1))""")
+            if version < 8:
+                db.execute("CREATE TABLE IF NOT EXISTS private_pricing_settings (id INTEGER PRIMARY KEY CHECK(id=1), data TEXT NOT NULL)")
+                defaults = dict.fromkeys(PRICING_SETTINGS, 0)
+                defaults["fx"] = None
+                db.execute("INSERT OR IGNORE INTO private_pricing_settings VALUES (1,?)", (json.dumps(defaults),))
+                db.execute("""CREATE TABLE IF NOT EXISTS private_regional_costs (
+                    service TEXT NOT NULL, region TEXT NOT NULL, cost_usd TEXT,
+                    commission_cny TEXT NOT NULL, PRIMARY KEY(service,region))""")
+                db.execute("""CREATE TABLE IF NOT EXISTS order_profit_snapshots (
+                    order_id TEXT PRIMARY KEY REFERENCES orders(order_id) ON DELETE CASCADE,
+                    data TEXT NOT NULL)""")
             db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
 
     def catalog(self, offers=False):
@@ -310,8 +324,113 @@ class Store:
                         items[s]["offer"]["regions"].append({"region": region, "price": price})
         return {"items": list(items.values())}
 
+    def _pricing(self, db):
+        settings = json.loads(db.execute("SELECT data FROM private_pricing_settings WHERE id=1").fetchone()[0])
+        rows = []
+        for row in db.execute("""SELECT p.service,p.region,p.price,c.cost_usd,c.commission_cny
+                FROM regional_prices p LEFT JOIN private_regional_costs c USING(service,region)
+                ORDER BY p.service,p.region"""):
+            if row["service"] in CHATGPT_MEMBERSHIPS and row["region"] in REGIONS:
+                rows.append({"service": row["service"], "region": row["region"], "price": row["price"],
+                             "costUsd": float(row["cost_usd"]) if row["cost_usd"] is not None else None,
+                             "commissionCny": float(row["commission_cny"] or 0)})
+        regional_services = {row["service"] for row in rows}
+        for row in db.execute("""SELECT p.service,p.price,c.cost_usd,c.commission_cny FROM catalog p
+                LEFT JOIN private_regional_costs c ON c.service=p.service AND c.region='default'
+                WHERE p.price IS NOT NULL ORDER BY p.service"""):
+            if row["service"] not in regional_services:
+                rows.append({"service": row["service"], "region": "default", "price": row["price"],
+                             "costUsd": float(row["cost_usd"]) if row["cost_usd"] is not None else None,
+                             "commissionCny": float(row["commission_cny"] or 0)})
+        rows.sort(key=lambda row: (row["service"], row["region"]))
+        data = [settings, rows, [tuple(r) for r in db.execute("SELECT * FROM catalog ORDER BY service")],
+                [tuple(r) for r in db.execute("SELECT * FROM membership_offers ORDER BY service")]]
+        revision = token_digest(json.dumps(data, sort_keys=True, separators=(",", ":")))
+        return {"revision": revision, "settings": settings, "rows": rows}
+
+    def pricing(self):
+        with self.connection() as db:
+            db.execute("BEGIN")
+            return self._pricing(db)
+
+    def _check_pricing_revision(self, db, revision):
+        if not isinstance(revision, str) or revision != self._pricing(db)["revision"]:
+            raise PortalError(409, "pricing_changed")
+
+    @staticmethod
+    def _pricing_number(value, places=2, nullable=False, percent=False):
+        if nullable and value is None:
+            return None
+        if type(value) not in (int, float):
+            raise PortalError(400, "invalid_pricing")
+        number = Decimal(str(value))
+        if (not number.is_finite() or number < 0 or number > (Decimal("99.99") if percent else Decimal("100000"))
+                or number != number.quantize(Decimal(1).scaleb(-places)) or (places == 6 and number == 0)):
+            raise PortalError(400, "invalid_pricing")
+        return float(number)
+
+    def save_pricing(self, value, actor=None):
+        """Atomically seed/edit private inputs and all enabled regional prices."""
+        fields(value, ("revision", "settings", "rows"))
+        fields(value["settings"], PRICING_SETTINGS)
+        settings = {key: self._pricing_number(value["settings"][key], 6 if key == "fx" else 2,
+                    nullable=key == "fx", percent=key.endswith("Pct")) for key in PRICING_SETTINGS}
+        if not isinstance(value["rows"], list) or len(value["rows"]) > len(CHATGPT_MEMBERSHIPS) * len(REGIONS) + len(SERVICE_IDS):
+            raise PortalError(400, "invalid_pricing")
+        checked = {}
+        for row in value["rows"]:
+            fields(row, ("service", "region", "price", "costUsd", "commissionCny"))
+            service, region = row["service"], row["region"]
+            if (not isinstance(service, str) or service not in SERVICES or
+                    not isinstance(region, str) or region not in (*REGIONS, "default") or
+                    (region != "default" and service not in CHATGPT_MEMBERSHIPS) or (service, region) in checked or
+                    row["price"] is None or not valid_price(row["price"])):
+                raise PortalError(400, "invalid_pricing")
+            checked[service, region] = (row["price"], self._pricing_number(row["costUsd"], nullable=True),
+                                        self._pricing_number(row["commissionCny"]))
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            self._check_pricing_revision(db, value["revision"])
+            enabled = {(r["service"], r["region"]) for r in self._pricing(db)["rows"]}
+            fees = dict(db.execute("SELECT service,fee FROM membership_offers"))
+            if set(checked) != enabled or any(price <= fees.get(service, 0) for (service, _), (price, _, _) in checked.items()):
+                raise PortalError(400, "invalid_pricing")
+            db.execute("UPDATE private_pricing_settings SET data=? WHERE id=1", (json.dumps(settings, sort_keys=True),))
+            for (service, region), (price, cost, commission) in checked.items():
+                if region == "default":
+                    db.execute("UPDATE catalog SET price=? WHERE service=?", (price, service))
+                else:
+                    db.execute("UPDATE regional_prices SET price=? WHERE service=? AND region=?", (price, service, region))
+                db.execute("""INSERT INTO private_regional_costs VALUES (?,?,?,?)
+                    ON CONFLICT(service,region) DO UPDATE SET cost_usd=excluded.cost_usd,commission_cny=excluded.commission_cny""",
+                    (service, region, str(cost) if cost is not None else None, str(commission)))
+            self.audit(db, actor, "pricing")
+            return self._pricing(db)
+
+    def _snapshot_profit(self, db, order_id, service, region, total):
+        row = db.execute("SELECT cost_usd,commission_cny FROM private_regional_costs WHERE service=? AND region=?",
+                         (service, region)).fetchone()
+        settings = json.loads(db.execute("SELECT data FROM private_pricing_settings WHERE id=1").fetchone()[0])
+        if row is None or row["cost_usd"] is None or settings["fx"] is None:
+            return
+        data = {"settings": settings, "costUsd": row["cost_usd"], "commissionCny": row["commission_cny"], "total": total}
+        db.execute("INSERT INTO order_profit_snapshots VALUES (?,?)", (order_id, json.dumps(data)))
+
+    @staticmethod
+    def _profit(data):
+        snapshot = json.loads(data)
+        settings = {key: Decimal(str(value)) for key, value in snapshot["settings"].items()}
+        total, commission = Decimal(str(snapshot["total"])), Decimal(snapshot["commissionCny"])
+        cost = ((Decimal(snapshot["costUsd"]) + settings["serviceUsd"] + settings["cardUsd"]) * settings["fx"] /
+                (1 - settings["fundingPct"] / 100) + settings["collectionCny"] + total * settings["collectionPct"] / 100 + commission)
+        cost = cost.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        profit = total - cost
+        cents = lambda n: float(n.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+        return {"costCny": cents(cost), "commissionCny": cents(commission), "profitCny": cents(profit),
+                "marginPct": cents(profit / total * 100)}
+
     def set_offer(self, value, actor):
-        fields(value, ("service", "fee", "minutes", "regions"))
+        fields(value, ("service", "fee", "minutes", "regions"), ("revision",))
         service, regions = value["service"], value["regions"]
         fee, minutes = checked_terms(value)
         if (not isinstance(service, str) or service not in MEMBERSHIPS or
@@ -328,6 +447,8 @@ class Store:
             enabled[region] = price
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
+            if "revision" in value:
+                self._check_pricing_revision(db, value["revision"])
             default = db.execute("SELECT price FROM catalog WHERE service=?", (service,)).fetchone()[0]
             if default is not None and default <= fee:
                 raise PortalError(400, "invalid_offer")
@@ -337,11 +458,13 @@ class Store:
                            [(service, region, price) for region, price in enabled.items()])
             self.audit(db, actor, "offer")
 
-    def set_price(self, service, price, actor=None):
+    def set_price(self, service, price, actor=None, *, revision=None):
         if service not in SERVICES or not valid_price(price):
             raise ValueError("invalid price")
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
+            if revision is not None:
+                self._check_pricing_revision(db, revision)
             terms = db.execute("SELECT fee FROM membership_offers WHERE service=?", (service,)).fetchone()
             if terms and price is not None and price <= terms[0]:
                 raise ValueError("price must exceed the included service fee")
@@ -444,6 +567,8 @@ class Store:
                     db.execute("""INSERT INTO fulfillments(order_id,region,purpose,fee,minutes,auto_submit)
                                   VALUES (?,?,?,?,?,?)""", (order_id, choice["region"], choice["purpose"],
                                                        choice["fee"], choice["minutes"], int(choice.get("autoSubmit", False))))
+            if price is not None:
+                self._snapshot_profit(db, order_id, value["service"], choice["region"] if choice else "default", price)
             if self.gateway is not None and owner is not None and price is not None:
                 if self.checkout_mode == "zpay":
                     # Only the purchase location in the loopback proxy supplies this value.
@@ -892,7 +1017,7 @@ class Store:
             with self.connection() as db:
                 db.execute("DELETE FROM portal_sessions WHERE digest=?", (token_digest(token),))
 
-    def portal_orders(self, user_id=None):
+    def portal_orders(self, user_id=None, *, admin=False):
         with self.connection() as db:
             selection = "JOIN portal_order_owners x USING(order_id) WHERE x.user_id=? AND" if user_id is not None else "WHERE"
             params = (user_id, int(time.time()) - RETENTION_SECONDS) if user_id is not None else (int(time.time()) - RETENTION_SECONDS,)
@@ -913,6 +1038,10 @@ class Store:
                     del item["email"]
                 item.update(self._payment_fields(db, item["orderId"], staff=user_id is None))
                 item.update(self._fulfillment_fields(db, item["orderId"]))
+                if admin and user_id is None:
+                    snapshot = db.execute("SELECT data FROM order_profit_snapshots WHERE order_id=?", (item["orderId"],)).fetchone()
+                    if snapshot:
+                        item["profit"] = self._profit(snapshot[0])
                 items.append(item)
         return items
 
@@ -1070,7 +1199,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if "Transfer-Encoding" in self.headers or len(lengths) != 1 or not re.fullmatch(r"[0-9]{1,6}", lengths[0]):
             return self.send_json(400, {"error": "invalid_length"})
         length = int(lengths[0])
-        if length > MAX_BODY:
+        if length > (MAX_PRICING_BODY if self.path == "/api/portal/price" else MAX_BODY):
             return self.send_json(413, {"error": "body_too_large"})
         try:
             raw = self.rfile.read(length)
@@ -1188,17 +1317,25 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send_json(200, store.progress(progress, user["user_id"]))
         if route == "queue":
             fields(value, ())
-            return self.send_json(200, {"items": store.portal_orders(), "contact": store.contact(), "consultations": store.consultations()})
+            return self.send_json(200, {"items": store.portal_orders(admin=user["role"] == "admin"), "contact": store.contact(), "consultations": store.consultations()})
         if route == "invite":
             fields(value, ())
             return self.send_json(200, store.invite("staff", user["username"]))
         if route == "offer":
             store.set_offer(value, user["username"])
         elif route == "price":
-            fields(value, ("service", "price"))
+            if value.get("action") == "pricing":
+                fields(value, ("action",))
+                return self.send_json(200, store.pricing())
+            if value.get("action") == "savePricing":
+                fields(value, ("action", "revision", "settings", "rows"))
+                return self.send_json(200, store.save_pricing({key: value[key] for key in ("revision", "settings", "rows")}, user["username"]))
+            fields(value, ("service", "price"), ("revision",))
             if not isinstance(value["service"], str):
                 raise PortalError(400, "invalid_request")
-            store.set_price(value["service"], value["price"], user["username"])
+            if "revision" in value and not isinstance(value["revision"], str):
+                raise PortalError(400, "invalid_pricing")
+            store.set_price(value["service"], value["price"], user["username"], revision=value.get("revision"))
         elif route == "contact":
             fields(value, ("wechat", "email"))
             store.set_contact(value["wechat"], value["email"], user["username"])

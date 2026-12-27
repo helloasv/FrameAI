@@ -383,7 +383,7 @@ class OfferTests(StoreFixture, unittest.TestCase):
         with self.store.connection() as db:
             for table in tables:
                 self.assertEqual([tuple(row) for row in db.execute("SELECT " + ",".join(columns[table]) + " FROM " + table)], before[table], table)
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 7)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], booking.SCHEMA_VERSION)
             self.assertEqual(db.execute("SELECT auto_submit FROM fulfillments").fetchone()[0], 0)
             with self.assertRaises(sqlite3.IntegrityError):
                 db.execute("UPDATE fulfillments SET auto_submit=2")
@@ -442,7 +442,7 @@ class OfferTests(StoreFixture, unittest.TestCase):
             for table in tables:
                 self.assertEqual([tuple(row) for row in db.execute("SELECT " + ",".join(columns[table]) + " FROM " + table)], before[table], table)
             self.assertEqual(db.execute("SELECT provider FROM payment_intents").fetchone()[0], "alipay")
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 7)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], booking.SCHEMA_VERSION)
             self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
             self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
         self.assertEqual(migrated.progress({"orderId": order_id, "action": "read"}, 1)["paymentState"], "waiting")

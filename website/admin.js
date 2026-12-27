@@ -87,6 +87,45 @@ const errors = {
   rate_limited: "操作频繁，请稍后重试。",
   conflict: "订单状态已变化，请刷新后核对。",
   invalid_request: "请检查填写内容与订单状态。",
+  pricing_changed: "定价已被其他操作更新。草稿仍保留，请重新载入后核对，不能覆盖旧版本。",
+};
+
+// Exact decimal rationals avoid rounding intermediate funding and collection fees.
+export function calculatePricing(settings, row) {
+  if (settings.fx === null || row.costUsd === null) return null;
+  const dec = (v) => {
+    const [a, b = ""] = String(v).split(".");
+    return [BigInt(a + b), 10n ** BigInt(b.length)];
+  };
+  const add = ([a, b], [c, d]) => [a * d + c * b, b * d];
+  const mul = ([a, b], [c, d]) => [a * c, b * d];
+  const div = ([a, b], [c, d]) => [a * d, b * c];
+  const round = ([a, b]) => Number((a * 200n + b) / (b * 2n)) / 100;
+  const funding = dec(settings.fundingPct), collection = dec(settings.collectionPct);
+  const usd = add(add(dec(row.costUsd), dec(settings.serviceUsd)), dec(settings.cardUsd));
+  const base = add(add(div(mul(usd, dec(settings.fx)), [100n * funding[1] - funding[0], 100n * funding[1]]), dec(settings.collectionCny)), dec(row.commissionCny));
+  const cost = round(add(base, mul(dec(row.price), [collection[0], collection[1] * 100n])));
+  const breakEven = round(div(base, [100n * collection[1] - collection[0], 100n * collection[1]]));
+  const profit = Math.round((row.price - cost) * 100) / 100;
+  return { cost, profit, margin: profit / row.price * 100, breakEven };
+}
+const pricingNumber = (value, decimals = 2, max = 100000, nullable = false) =>
+  (nullable && value === null) || (typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= max &&
+    new RegExp("^\\d+(?:\\.\\d{1," + decimals + "})?$").test(String(value)));
+const validPricing = (data) => {
+  if (!data || typeof data.revision !== "string" || !data.revision || !data.settings || !Array.isArray(data.rows)) return false;
+  const s = data.settings;
+  if (!pricingNumber(s.fx, 6, 100000, true) || s.fx === 0 ||
+      !["fundingPct", "collectionPct"].every((k) => pricingNumber(s[k], 2, 99.99)) ||
+      !["serviceUsd", "cardUsd", "collectionCny"].every((k) => pricingNumber(s[k]))) return false;
+  const keys = new Set();
+  return data.rows.every((r) => {
+    const key = r?.service + ":" + r?.region;
+    if (!r || !products.has(r.service) || !(regions.has(r.region) || r.region === "default") || keys.has(key) ||
+        !Number.isInteger(r.price) || r.price <= 0 || r.price > 100000 || !pricingNumber(r.costUsd, 2, 100000, true) || !pricingNumber(r.commissionCny)) return false;
+    keys.add(key);
+    return true;
+  });
 };
 
 export function mountAdmin(root, options = {}) {
@@ -110,6 +149,7 @@ export function mountAdmin(root, options = {}) {
     pending = null,
     catalog = [],
     generation = 0;
+  let pricing = null, pricingDirty = false, pricingEdit = 0, pricingLoad = 0, legacyRevision = null;
   let catalogVersion = 0,
     currentContact = null;
   let refreshing = false,
@@ -197,6 +237,11 @@ export function mountAdmin(root, options = {}) {
     selected = null;
     pending = null;
     catalog = [];
+    pricing = null;
+    legacyRevision = null;
+    pricingDirty = false;
+    pricingEdit++;
+    pricingLoad++;
     currentContact = null;
     dirty = false;
     search = "";
@@ -347,6 +392,15 @@ export function mountAdmin(root, options = {}) {
       if (!pending || busy) return;
       const task = pending;
       closeConfirm();
+      if (task.reloadPricing) { await loadPricing(true); return; }
+      if (["price", "offer"].includes(task.endpoint) && task.body.action !== "savePricing" && pricingDirty) {
+        message("定价草稿尚未保存，请先完成定价编辑再重新确认此操作。", true);
+        return;
+      }
+      if (task.pricingEdit !== undefined && task.pricingEdit !== pricingEdit) {
+        message("定价草稿已变化，请重新检查并保存。", true);
+        return;
+      }
       await mutate(task.endpoint, task.body, task.success);
     });
     if (user.role === "admin") setupSettings(data.contact);
@@ -411,15 +465,24 @@ export function mountAdmin(root, options = {}) {
     if (busy) return;
     busy = true;
     for (const b of root.querySelectorAll("button")) b.disabled = true;
+    for (const input of root.querySelectorAll("#pricing-panel input, #pricing-panel select")) input.disabled = true;
     try {
       if (["price", "offer"].includes(endpoint)) catalogVersion++;
       const result = await api(endpoint, body);
+      if (endpoint === "price" && body.action === "savePricing") {
+        acceptPricing(result);
+        pricingDirty = false;
+        renderPricing();
+      }
       if (endpoint === "manage" && body.action === "recheck") {
         success = result.verified
           ? "支付服务已确认收款，订单已核销。"
           : "暂时没有查到成功支付记录。请勿重复收款。";
       }
-      if (["price", "offer"].includes(endpoint)) await loadCatalog();
+      if (["price", "offer"].includes(endpoint)) {
+        if (pricing && body.action !== "savePricing") await loadPricing();
+        else await loadCatalog(body.action === "savePricing" ? result.revision : undefined);
+      }
       if (endpoint === "contact") {
         currentContact = { ...body };
         renderContact();
@@ -432,6 +495,7 @@ export function mountAdmin(root, options = {}) {
     } finally {
       busy = false;
       for (const b of root.querySelectorAll("button")) b.disabled = false;
+      for (const input of root.querySelectorAll("#pricing-panel input, #pricing-panel select")) input.disabled = false;
     }
   }
   async function refresh(force = false) {
@@ -728,6 +792,15 @@ export function mountAdmin(root, options = {}) {
       ["创建", new Date(o.createdAt * 1000).toLocaleString("zh-CN")],
     ])
       dl.append(el("dt", key), el("dd", value));
+    if (user.role === "admin") {
+      const p = o.profit;
+      const known = p && ["costCny", "commissionCny", "profitCny", "marginPct"].every((key) => typeof p[key] === "number" && Number.isFinite(p[key]));
+      const snapshot = el("p", known
+        ? `下单时估算快照（非实际核账）：总成本 ¥${p.costCny.toFixed(2)}（已含佣金 ¥${p.commissionCny.toFixed(2)}）；贡献利润 ¥${p.profitCny.toFixed(2)}；利润率 ${p.marginPct.toFixed(2)}%。`
+        : "利润未知。下单时未录入成本或汇率，或历史订单没有完整成本快照。", "notice profit-snapshot");
+      snapshot.classList.toggle("loss", !!known && p.profitCny < 0);
+      detail.insertBefore(snapshot, q("#discard"));
+    }
     if (o.fulfillment) {
       const f = o.fulfillment;
       for (const [key, value] of [
@@ -1084,6 +1157,8 @@ export function mountAdmin(root, options = {}) {
   }
   function submitOffer(e) {
     e.preventDefault();
+    if (pricingDirty) return message("请先保存或放弃定价草稿，再修改办理设置。", true);
+    if (!legacyRevision) return message("价格版本尚未加载，请稍后重新检查。", true);
     const form = e.currentTarget;
     const item = catalog.find(
       (item) => item.id === form.elements.service.value,
@@ -1118,9 +1193,159 @@ export function mountAdmin(root, options = {}) {
     }
     confirm(
       "offer",
-      { service: item.id, fee, minutes, regions: prices },
+      { service: item.id, fee, minutes, regions: prices, revision: legacyRevision },
       `确认保存 ${products.get(item.id)} 的办理设置？\n服务费 ${fee} 元；预计 ${minutes} 分钟。${hasRegionalPrices(item) ? "默认总价保持原值，留空地区将关闭。" : "含费总价保持原值；在「未来订单价格」修改总价。"}仅影响未来订单。`,
     );
+  }
+  function acceptPricing(data) {
+    if (!validPricing(data)) throw new Error("定价数据异常，请重新载入核对。");
+    pricing = { revision: data.revision, settings: { ...data.settings }, rows: data.rows.map(({ service, region, price, costUsd, commissionCny }) => ({ service, region, price, costUsd, commissionCny })) };
+    pricingEdit++;
+  }
+  async function loadPricing(discard = false) {
+    if (pricingDirty && !discard) return;
+    const token = ++pricingLoad, edit = pricingEdit;
+    try {
+      const data = await api("price", { action: "pricing" });
+      if (token !== pricingLoad || edit !== pricingEdit || user?.role !== "admin") return;
+      acceptPricing(data);
+      pricingDirty = false;
+      renderPricing();
+      await loadCatalog(data.revision);
+    } catch (e) { message(e.message, true); }
+  }
+  function setupPricing() {
+    const panel = el("section", undefined, "panel pricing-panel");
+    panel.id = "pricing-panel";
+    panel.hidden = true;
+    panel.innerHTML = '<div class="pricing-heading"><div><h2>定价与利润</h2><p class="note">售价为客户支付的含费总价。以下为成本估算，服务费已包含在售价内，不再加收。</p></div><span id="pricing-status" class="badge"></span></div><form id="pricing-form"><div id="pricing-settings" class="pricing-settings"></div><div class="pricing-toolbar"><label>商品<select id="pricing-service"><option value="">全部商品</option></select></label><label>地区<select id="pricing-region"><option value="">全部地区</option><option value="default">统一价</option></select></label></div><div class="table-wrap"><table class="pricing-table"><thead><tr><th>商品 / 地区</th><th>采购 USD</th><th>含费售价 ¥</th><th>提成 ¥</th><th>总成本 ¥</th><th>贡献利润 ¥ / %</th><th>保本价 ¥</th></tr></thead><tbody id="pricing-rows"></tbody></table></div><p id="pricing-summary" class="notice" aria-live="polite"></p><p class="note">成本 =（采购 + 开卡 + 服务 USD）× 汇率 ÷（1 − 入金费率）+ 收款固定费 + 售价 × 收款费率 + 佣金。总成本已含佣金；利润率 = 贡献利润 ÷ 售价。最终成本四舍五入到分；保本价为连续金额估算，实际售价只允许整数。固定收款费和比例费率会相加，若只按比例收费，请将固定费设为 0。未填采购成本或汇率时不推算利润。</p><div class="tools"><button id="pricing-save" class="primary" type="submit">保存定价与成本</button><button id="pricing-reload" type="button">放弃草稿并重新载入</button></div></form>';
+    q(".workspace").before(panel);
+    const entry = el("button", "定价与利润", "primary");
+    entry.id = "pricing-entry";
+    entry.setAttribute("aria-controls", panel.id);
+    entry.setAttribute("aria-expanded", "false");
+    q(".intro .tools").prepend(entry);
+    const open = async () => {
+      panel.hidden = false;
+      entry.setAttribute("aria-expanded", "true");
+      if (!pricing) await loadPricing();
+      panel.scrollIntoView?.({ behavior: "smooth", block: "start" });
+    };
+    const collapse = el("button", "收起");
+    collapse.type = "button";
+    q(".pricing-heading").append(collapse);
+    collapse.addEventListener("click", () => {
+      panel.hidden = true;
+      entry.setAttribute("aria-expanded", "false");
+      entry.textContent = pricingDirty ? "定价与利润 · 未保存" : "定价与利润";
+      entry.focus();
+    });
+    entry.addEventListener("click", open);
+    const settingsEntry = el("button", "打开定价与利润");
+    settingsEntry.type = "button";
+    settingsEntry.addEventListener("click", open);
+    q(".settings-grid").prepend(settingsEntry);
+    for (const [id, title] of products) {
+      const option = el("option", title); option.value = id; q("#pricing-service").append(option);
+    }
+    for (const [code, title] of regions) {
+      const option = el("option", `${title}（${code}）`); option.value = code; q("#pricing-region").append(option);
+    }
+    for (const id of ["#pricing-service", "#pricing-region"]) q(id).addEventListener("change", renderPricingRows);
+    q("#pricing-reload").addEventListener("click", () => {
+      if (busy) return;
+      if (pricingDirty) {
+        q("#confirm-copy").textContent = "确认放弃尚未保存的全部定价草稿并读取最新数据？";
+        pending = { reloadPricing: true };
+        q("dialog").showModal();
+      } else loadPricing();
+    });
+    q("#pricing-form").addEventListener("submit", (event) => {
+      event.preventDefault();
+      if (busy || !pricing || !validPricing(pricing)) return message("请检查全部输入：汇率最多六位小数，其余最多两位；费率为 0–99.99%，售价为大于服务费的整数。", true);
+      if (!pricingDirty) return message("定价没有未保存的修改。");
+      const invalidFee = pricing.rows.some((row) => row.price <= (catalog.find((item) => item.id === row.service)?.offer?.fee ?? 0));
+      if (invalidFee) return message("含费售价必须大于商品服务费。", true);
+      confirm("price", { action: "savePricing", ...JSON.parse(JSON.stringify(pricing)) }, `确认保存 ${pricing.rows.length} 项启用报价及成本参数？\n将修改未来订单售价及估算成本；已有订单快照保持原值。`, "定价与成本已保存，未来订单使用新报价。");
+      pending.pricingEdit = pricingEdit;
+    });
+  }
+  function pricingInput(value, label, decimals, nullable, update) {
+    const input = el("input");
+    Object.assign(input, { type: "text", inputMode: "decimal", value: value ?? "", autocomplete: "off" });
+    input.disabled = busy;
+    input.setAttribute("aria-label", label);
+    input.placeholder = nullable ? (decimals === 6 ? "未填汇率" : "未录成本") : "0";
+    input.addEventListener("input", () => {
+      const raw = input.value;
+      const pattern = new RegExp("^\\d+(?:\\.\\d{1," + Math.max(1, decimals) + "})?$");
+      const valid = nullable && raw === "" || (decimals === 0 ? /^\d+$/.test(raw) : pattern.test(raw)) && Number(raw) <= 100000;
+      input.setAttribute("aria-invalid", String(!valid));
+      pricingDirty = true;
+      pricingEdit++;
+      update(valid ? raw === "" ? null : Number(raw) : NaN);
+      updatePricingResults();
+    });
+    return input;
+  }
+  function renderPricing() {
+    if (!pricing || !q("#pricing-panel")) return;
+    const fields = q("#pricing-settings"); fields.replaceChildren();
+    for (const [key, title] of [["fx", "美元汇率（CNY / USD）"], ["fundingPct", "入金手续费（%）"], ["serviceUsd", "每单服务成本（USD）"], ["cardUsd", "开卡摊销（USD / 单）"], ["collectionCny", "收款固定费（元）"], ["collectionPct", "收款费率（%）"]]) {
+      const label = el("label", title);
+      const input = pricingInput(pricing.settings[key], title, key === "fx" ? 6 : 2, key === "fx", (v) => { pricing.settings[key] = v; });
+      input.id = "pricing-" + key;
+      label.append(input); fields.append(label);
+    }
+    renderPricingRows();
+  }
+  function renderPricingRows() {
+    if (!pricing) return;
+    const body = q("#pricing-rows"); body.replaceChildren();
+    for (const [index, row] of pricing.rows.entries()) {
+      if (q("#pricing-service").value && row.service !== q("#pricing-service").value || q("#pricing-region").value && row.region !== q("#pricing-region").value) continue;
+      const tr = el("tr"); tr.dataset.index = index;
+      const title = products.get(row.service) + " / " + (row.region === "default" ? "统一价" : regionLabel(row.region));
+      tr.append(el("td", title));
+      for (const [key, name, decimals, nullable] of [["costUsd", "采购成本", 2, true], ["price", "含费售价", 0, false], ["commissionCny", "佣金", 2, false]]) {
+        const td = el("td");
+        const input = pricingInput(row[key], title + " " + name, decimals, nullable, (v) => { row[key] = v; });
+        input.dataset.field = key;
+        td.append(input); tr.append(td);
+      }
+      for (const key of ["cost", "profit", "breakEven"]) { const td = el("td"); td.dataset.result = key; tr.append(td); }
+      body.append(tr);
+    }
+    if (!body.children.length) {
+      const tr = el("tr"), cell = el("td", "没有匹配的报价，请切换商品或地区。");
+      cell.colSpan = 7;
+      tr.append(cell);
+      body.append(tr);
+    }
+    updatePricingResults();
+  }
+  function updatePricingResults() {
+    if (!pricing) return;
+    const valid = validPricing(pricing);
+    let losses = 0, unknown = 0;
+    const results = pricing.rows.map((row) => {
+      if (!valid) return null;
+      const result = calculatePricing(pricing.settings, row);
+      if (!result) unknown++; else if (result.profit < 0) losses++;
+      return result;
+    });
+    for (const tr of q("#pricing-rows").children) {
+      if (!tr.hasAttribute("data-index")) continue;
+      const result = results[Number(tr.dataset.index)];
+      tr.classList.toggle("loss", !!result && result.profit < 0);
+      for (const key of ["cost", "profit", "breakEven"]) tr.querySelector(`[data-result="${key}"]`).textContent = result
+        ? key === "profit" ? `${result.profit.toFixed(2)} / ${result.margin.toFixed(2)}%${result.profit < 0 ? " · 亏损" : ""}` : result[key].toFixed(2)
+        : valid ? "未知" : "检查输入";
+    }
+    q("#pricing-status").textContent = pricingDirty ? "草稿 · 尚未保存" : "已载入保存版本";
+    q("#pricing-entry").textContent = pricingDirty ? "定价与利润 · 未保存" : "定价与利润";
+    q("#pricing-summary").textContent = valid ? `${pricing.rows.length} 项启用报价 · ${losses} 项估算亏损 · ${unknown} 项成本未知。${pricingDirty ? "当前为草稿，确认保存后才生效。" : "修改输入即可实时试算。"}` : "输入无效，估算暂停。请核对金额、汇率和费率；所有草稿均尚未保存。";
+    q("#pricing-summary").classList.toggle("error", losses > 0 || !valid);
   }
   function setupMarginCalculator() {
     const panel = el("details");
@@ -1170,10 +1395,13 @@ export function mountAdmin(root, options = {}) {
         "（含服务费）；新价格仅适用于未来订单。"
       : "价格尚未加载；新价格仅适用于未来订单。";
   }
-  async function loadCatalog() {
+  async function loadCatalog(knownRevision) {
+    legacyRevision = null;
     const version = ++catalogVersion,
       sessionVersion = generation;
     try {
+      const snapshot = knownRevision ? { revision: knownRevision } : await api("price", { action: "pricing" });
+      if (typeof snapshot.revision !== "string" || !snapshot.revision) throw new Error();
       const r = await fetcher("/api/catalog", {
         credentials: "same-origin",
         cache: "no-store",
@@ -1218,12 +1446,14 @@ export function mountAdmin(root, options = {}) {
       )
         throw new Error();
       catalog = data.items;
+      legacyRevision = snapshot.revision;
       renderCurrentPrice();
       renderOffer();
     } catch {
       if (dead || version !== catalogVersion || sessionVersion !== generation)
         return;
       catalog = [];
+      legacyRevision = null;
       renderOffer();
       if (q("#current-price"))
         q("#current-price").textContent =
@@ -1246,17 +1476,20 @@ export function mountAdmin(root, options = {}) {
     select.addEventListener("change", renderCurrentPrice);
     setupOffer();
     setupMarginCalculator();
+    setupPricing();
     loadCatalog();
     currentContact = contact;
     renderContact();
     q("#price-form").addEventListener("submit", (e) => {
       e.preventDefault();
+      if (pricingDirty) return message("请先保存或放弃定价草稿，再修改单项价格。", true);
+      if (!legacyRevision) return message("价格版本尚未加载，请稍后重新检查。", true);
       const f = e.currentTarget,
         price =
           f.elements.price.value === "" ? null : Number(f.elements.price.value);
       confirm(
         "price",
-        { service: select.value, price },
+        { service: select.value, price, revision: legacyRevision },
         "确认将 " +
           products.get(select.value) +
           " 的未来订单价格设为 " +
