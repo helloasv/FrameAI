@@ -90,16 +90,19 @@ const moment = (t) =>
 const validId = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const regions = {
   PH: "菲律宾", US: "美国", CL: "智利", JP: "日本",
-  EG: "埃及", DE: "德国", MX: "墨西哥", SE: "瑞典", default: "标准价",
+  EG: "埃及", DE: "德国", MX: "墨西哥", SE: "瑞典",
 };
 const purposes = { open: "新开通", upgrade: "升级", renew: "续费" };
 const autoMode = (mode) => ["alipay", "zpay"].includes(mode);
 const membership = (id) => ["chatgpt", "claude", "google"].includes(cat(id));
+const regional = (id) => ["chatgpt-go", "chatgpt-plus", "chatgpt-pro-100", "chatgpt-pro-200", "chatgpt-pro-500"].includes(id);
+const sortedRegions = (id) => [...(offers.get(id)?.regions || [])].sort((a, b) => a.price - b.price || (a.region === "PH" ? -1 : b.region === "PH" ? 1 : 0));
+const selectionLabel = (code, use) => [regions[code], purposes[use]].filter(Boolean).map(esc).join(" · ");
 let offers = new Map(), region = "default", purpose = "open";
 function available(id) {
   const offer = offers.get(id);
   if (membership(id) && !offer) return [];
-  return offer?.regions.length ? offer.regions : [{ region: "default", price: prices.get(id) }];
+  return regional(id) && offer?.regions.length ? sortedRegions(id) : [{ region: "default", price: prices.get(id) }];
 }
 const selectedPrice = () => available(sku).find((entry) => entry.region === region)?.price;
 function selection() {
@@ -110,7 +113,11 @@ function selection() {
 function cardPrice(id) {
   const entries = available(id);
   const totals = entries.map((entry) => entry.price).filter(Number.isSafeInteger);
-  return totals.length ? money(Math.min(...totals)) + (new Set(totals).size > 1 ? " 起" : "") : money(entries[0]?.price);
+  return totals.length ? money(Math.min(...totals)) + (regional(id) && offers.get(id)?.regions.length ? " 起" : "") : money(entries[0]?.price);
+}
+function lowestRegion(id) {
+  const entries = regional(id) ? sortedRegions(id) : [];
+  return entries.length ? `<small class="price-region">${regions[entries[0].region]}${entries.some((entry) => entry.price > entries[0].price) ? " · 最低价" : ""}</small>` : "";
 }
 function breakdown(total = selectedPrice(), offer = offers.get(sku)) {
   return offer && total != null ? `<p class="fee-breakdown">套餐 ${money(total - offer.fee)} + 服务费 ${money(offer.fee)} = <strong>实付 ${money(total)}</strong></p>` : "";
@@ -122,13 +129,14 @@ function artwork(id, eager = false) {
 function choices() {
   const offer = offers.get(sku);
   if (!offer) return "";
-  const entries = new Map(offer.regions.map((entry) => [entry.region, entry.price]));
+  const entries = regional(sku) ? sortedRegions(sku) : [];
+  const cheaper = entries.some((entry) => entry.price > entries[0].price);
   return `<section class="offer-choices">
-    ${entries.size ? `<div class="option-title"><h2>充值地区</h2><span>按本人账号的账单地区选择</span></div>
-    <div class="region-list" role="group" aria-label="充值地区">${Object.keys(regions).filter((code) => entries.has(code)).map((code) =>
-      `<button type="button" data-region="${code}" aria-pressed="${region === code}">${regions[code]}<small>${money(entries.get(code))}</small></button>`
+    ${entries.length ? `<div class="option-title"><h2>充值地区</h2><span>按本人账号的账单地区选择</span></div>
+    <div class="region-list" role="group" aria-label="充值地区">${entries.map(({ region: code, price }, i) =>
+      `<button type="button" data-region="${code}" aria-pressed="${region === code}">${regions[code]}<small>${money(price)}</small>${i === 0 && cheaper ? '<small class="lowest-label">最低价</small>' : ""}</button>`
     ).join("")}</div>` : ""}
-    ${selectedPrice() === undefined && region !== "default" ? `<p class="callout">${regions[region]}报价已下架，${entries.size ? "请重新选择地区。" : act("resetRegion", "重新查看标准价")}</p>` : ""}
+    ${regional(sku) && selectedPrice() === undefined && region !== "default" ? `<p class="callout">${regions[region]}报价已下架，${entries.length ? "请重新选择地区。" : act("resetRegion", "重新查看当前报价")}</p>` : ""}
     ${selectedPrice() === null ? "" : `<div class="purpose" role="group" aria-label="办理用途">${Object.entries(purposes).map(([key, label]) =>
       `<button type="button" data-purpose="${key}" aria-pressed="${purpose === key}">${label}</button>`
     ).join("")}</div>`}
@@ -138,7 +146,7 @@ function product(id) {
   return `<a class="product ${cat(id)}" href="?service=${id}#catalog" data-item="${id}">
     <div class="cover">${artwork(id)}<span>${unit(id)}</span></div>
     <h3>${titles.get(id)}</h3><p>${about[id]}</p>
-    <span class="cost"><b>${cardPrice(id)}</b><i aria-hidden="true">↗</i></span></a>`;
+    <span class="cost"><b>${cardPrice(id)}${lowestRegion(id)}</b><i aria-hidden="true">↗</i></span></a>`;
 }
 const selected = params.get("service");
 let sku = titles.has(selected) ? selected : "chatgpt-plus";
@@ -237,17 +245,18 @@ async function loadPrices() {
   const nextOffers = new Map();
   for (const { id, offer } of items) {
     if (!offer || !membership(id)) continue;
-    if (!Number.isSafeInteger(offer.fee) || offer.fee < 0 || !Number.isSafeInteger(offer.minutes) || offer.minutes < 1 || !Array.isArray(offer.regions)) throw Error("offer");
+    if (!Number.isSafeInteger(offer.fee) || offer.fee < 0 || !Number.isSafeInteger(offer.minutes) || offer.minutes < 1 || (regional(id) && !Array.isArray(offer.regions))) throw Error("offer");
     const seen = new Set();
-    for (const entry of offer.regions) {
+    for (const entry of regional(id) ? offer.regions : []) {
       if (entry.region === "default" || !Object.hasOwn(regions, entry.region) || seen.has(entry.region) || !Number.isSafeInteger(entry.price) || entry.price <= offer.fee || entry.price > 100000) throw Error("region");
       seen.add(entry.region);
     }
     if (next.get(id) !== null && next.get(id) <= offer.fee) throw Error("fee");
-    nextOffers.set(id, offer);
+    nextOffers.set(id, { ...offer, regions: regional(id) ? offer.regions : [] });
   }
   prices = next;
   offers = nextOffers;
+  if (!regional(sku)) region = "default";
 
 }
 function frame(content, focus = true) {
@@ -279,10 +288,10 @@ function catalog() {
 }
 function orderTotal() {
   const price = selectedPrice();
-  const needsRegion = price === undefined && offers.get(sku)?.regions.length;
+  const needsRegion = price === undefined && regional(sku) && offers.get(sku)?.regions.length;
   const display = needsRegion ? cardPrice(sku) : money(price);
   const label = needsRegion ? "请选择地区" : price === null ? "申请报价" : price === undefined ? "暂无报价" : "立即购买　→";
-  return `<div><strong class="total">${display}</strong>
+  return `<div><strong class="total">${display}</strong>${needsRegion ? lowestRegion(sku) : ""}
     ${price != null && offers.has(sku) ? breakdown(price) : `<p class="fee-breakdown">${needsRegion ? "选择后查看明细" : unit(sku)}</p>`}</div>
     <button class="btn buy" data-go="buy" ${price === undefined && !needsRegion ? "disabled" : ""}>${label}</button>`;
 }
@@ -330,7 +339,7 @@ function confirmPage() {
   const automatic = autoMode(checkoutMode) && selectedPrice() !== null;
   return `<section class="paper narrow receipt">${act("detail", "‹　商品详情")}<h1>确认订单</h1>
   <div class="line">${artwork(sku, true)}<strong>${titles.get(sku)}</strong><b>${money(selectedPrice())}</b></div>
-  ${breakdown()}${selection() ? `<div class="selection-summary">${esc(regions[region])} · ${purposes[purpose]}</div>` : ""}
+  ${breakdown()}${selection() ? `<div class="selection-summary">${selectionLabel(region, purpose)}</div>` : ""}
   <dl><dt>内容</dt><dd>${intent(sku)} · ${unit(sku)}</dd><dt>联系邮箱</dt><dd>${esc(user.email)}</dd><dt>付款</dt><dd>${automatic ? "下单后扫码支付" : "客服确认后，支付宝支付"}</dd></dl>
   <p>${automatic ? "支付宝到账后自动核对，无需上报。" : "提交订单不会扣款。"}${selection() ? "确认收款后，客服直接办理。" : "客服会联系你确认安排。"}</p>
   <form id="purchase" method="post"><label class="check"><input type="checkbox" name="consent" required>我已核对商品与价格，同意保留订单信息 30 天。</label>
@@ -359,7 +368,7 @@ function assistance() {
 }
 function help() {
   return `<article class="paper narrow"><h1>购买与售后</h1>
-    <h3>可以用自己的账号吗？</h3><p>会员充值需要本人可正常使用的账号。请按真实账单地区选择，未列出的地区可以先咨询客服。FrameAI 账号只用来下单和查进度。</p>
+    <h3>可以用自己的账号吗？</h3><p>会员充值需要本人可正常使用的账号。ChatGPT 套餐请按真实账单地区选择，未列出的地区可以先咨询客服。其他会员按所选套餐办理。FrameAI 账号只用来下单和查进度。</p>
     <h3>付款后如何办理？</h3><p>按订单提示付款。客服核实到账后就会办理，新会员单无需兑换。若旧单显示办理码，点“一键提交办理”即可。</p>
     <h3>在哪里看结果？</h3><p>打开“我的订单”查看进度，完成后在原平台核对权益。请勿提供密码、验证码或登录会话。</p>
     <h3>需要售后或退款？</h3><p>在订单里点“请求客服”，我们会核对支付记录与办理情况。取消订单不会自动退款。</p>
@@ -401,7 +410,7 @@ function fulfillmentPanel(data) {
   const f = data.fulfillment;
   if (!f) return "";
   const paid = ["paid", "processing", "done"].includes(data.stage);
-  const summary = `<p>${esc(regions[f.region])} · ${esc(purposes[f.purpose])}</p>${breakdown(data.price, f)}`;
+  const summary = `<p>${selectionLabel(f.region, f.purpose)}</p>${breakdown(data.price, f)}`;
   const canClaim = paid && f.claimState === "ready" && !f.autoSubmit && f.cdk && !legacyEmail;
   return `<section class="fulfillment" data-claim-state="${f.claimState}">${summary}
     ${canClaim ? `<div class="claim-code"><code>${esc(f.cdk)}</code>${copy(f.cdk, "复制办理码")}</div>${act("claim", "一键提交办理", "btn wide")}` : ""}
@@ -697,6 +706,7 @@ async function click(node) {
       draft = null;
     }
     sku = item;
+    if (!available(sku).some((entry) => entry.region === region)) region = "default";
     if (page === "detail") {
       window.history.replaceState(null, "", "/?service=" + sku + "#catalog");
       frame(detail(), false);
@@ -705,7 +715,7 @@ async function click(node) {
     }
     return navigate("detail");
   }
-  if (nextRegion && offers.has(sku) && offers.get(sku).regions.some((entry) => entry.region === nextRegion)) {
+  if (nextRegion && regional(sku) && offers.has(sku) && offers.get(sku).regions.some((entry) => entry.region === nextRegion)) {
     region = nextRegion; draft = null; return updateSelection();
   }
   if (nextPurpose && Object.hasOwn(purposes, nextPurpose) && offers.has(sku)) {

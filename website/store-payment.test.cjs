@@ -23,6 +23,7 @@ async function fixture(t, mode = "alipay", extra = {}, offer = { fee: 6, minutes
     timers = new Map(),
     opened = [];
   let sequence = 0;
+  win.__shared = await shared;
   const state = {
     status: {
       orderId: id,
@@ -39,8 +40,8 @@ async function fixture(t, mode = "alipay", extra = {}, offer = { fee: 6, minutes
     fail: false,
     purchaseFail: false,
     catalogPrice: 139,
+    offers: new Map([...win.__shared.titles].filter(([id]) => /^(chatgpt|claude|google)-/.test(id)).map(([id]) => [id, offer])),
   };
-  win.__shared = await shared;
   win.setTimeout = (fn, ms) => {
     timers.set(++sequence, { fn, ms });
     return sequence;
@@ -53,7 +54,7 @@ async function fixture(t, mode = "alipay", extra = {}, offer = { fee: 6, minutes
     let body;
     if (url === "/api/catalog")
       body = {
-        items: [...win.__shared.titles].map(([id]) => ({ id, price: state.catalogPrice, ...(id === "chatgpt-plus" && offer ? { offer } : {}) })),
+        items: [...win.__shared.titles].map(([id]) => ({ id, price: state.catalogPrice, ...(state.offers.get(id) ? { offer: state.offers.get(id) } : {}) })),
       };
     else if (url.endsWith("/session"))
       body = {
@@ -289,10 +290,10 @@ test("eight named regions, no implicit choice, visible total and stable focus", 
     const bytes = fs.readFileSync(path.join(__dirname, pathName));
     assert.equal(bytes.subarray(8,12).toString(), "WEBP");
   }
-  assert.equal(cards[0].querySelector(".cost b").textContent, "¥150 起");
+  assert.match(cards[0].querySelector(".cost b").textContent, /^¥150 起智利 · 最低价$/);
   await f.click('[data-item="chatgpt-plus"]');
   const regionButtons = [...f.doc.querySelectorAll("[data-region]")];
-  assert.deepEqual(regionButtons.map(b => b.dataset.region), ["PH","US","CL","JP","EG","DE","MX","SE"]);
+  assert.deepEqual(regionButtons.map(b => b.dataset.region), ["CL","DE","EG","JP","MX","PH","SE","US"]);
   assert.equal(f.doc.querySelector('[data-region][aria-pressed="true"]'), null);
   assert.doesNotMatch(f.text(), /排队|预计|分钟|办理码|退款/);
   await f.click('[data-go="buy"]');
@@ -343,4 +344,92 @@ test("paid auto handoff advances on staff status only, with no redeem button or 
     assert.equal(!!f.doc.querySelector('a[href="https://chatgpt.com/"]'), stage === "done");
   }
   assert.match(f.text(), /ChatGPT → 设置 → 订阅/);
+});
+
+
+test("only five ChatGPT subscriptions accept regions; other memberships ignore stale region data", async (t) => {
+  const f = await fixture(t, "manual", {}, { ...offer, regions: [{ region: "PH", price: 120 }] });
+  // Ignore malformed stale non-ChatGPT regions without disabling the whole catalog.
+  for (const [id] of f.state.offers) if (!id.startsWith("chatgpt-")) f.state.offers.set(id, { ...offer, regions: id === "claude-pro" ? "stale" : [{ region: "BROKEN", price: -1 }] });
+  await f.click('[data-go="catalog"]');
+  for (const id of ["chatgpt-go", "chatgpt-plus", "chatgpt-pro-100", "chatgpt-pro-200", "chatgpt-pro-500"]) {
+    await f.click(`[data-item="${id}"]`);
+    assert.equal(f.doc.querySelectorAll("[data-region]").length, 1);
+    await f.click('[data-go="catalog"]');
+  }
+  for (const id of ["claude-pro", "claude-max", "claude-ultra", "google-plus", "google-pro", "google-ultra-5x", "google-ultra-20x"]) {
+    const card = f.doc.querySelector(`[data-item="${id}"]`);
+    assert.equal(card.querySelector(".cost b").textContent, "¥139");
+    await f.click(`[data-item="${id}"]`);
+    assert.equal(f.doc.querySelector("[data-region]"), null);
+    assert.doesNotMatch(f.text(), /地区|标准价|最低价/);
+    await f.click('[data-purpose="renew"]');
+    await f.click('[data-go="buy"]');
+    assert.match(f.text(), /续费/);
+    assert.doesNotMatch(f.text(), /地区|标准价|菲律宾/);
+    await submitPurchase(f);
+    const request = f.calls.filter(({ url }) => url.endsWith("/purchase")).at(-1).body;
+    assert.equal(request.expectedPrice, 139);
+    assert.deepEqual(request.selection, { region: "default", purpose: "renew", fee: 6, minutes: 30, autoSubmit: true });
+    await f.click('[data-go="catalog"]');
+  }
+});
+
+test("lowest visible region uses payable totals, PH breaks ties, and no price picks a billing region", async (t) => {
+  const terms = { ...offer, regions: [{ region: "US", price: 120 }, { region: "PH", price: 120 }, { region: "JP", price: 180 }] };
+  const f = await fixture(t, "manual", {}, terms);
+  f.win.history.replaceState(null, "", "/");
+  f.win.dispatchEvent(new f.win.PopStateEvent("popstate"));
+  await tick(); await tick();
+  assert.match(f.doc.querySelector('[data-item="chatgpt-plus"] .cost').textContent, /¥120 起菲律宾 · 最低价/);
+  await f.click('[data-item="chatgpt-plus"]');
+  assert.deepEqual([...f.doc.querySelectorAll('[data-region]')].map(b => b.dataset.region), ["PH", "US", "JP"]);
+  assert.match(f.doc.querySelector('.buy-row').textContent, /¥120 起菲律宾 · 最低价/);
+  assert.equal(f.doc.querySelector('[data-region][aria-pressed="true"]'), null);
+  await f.click('[data-region="US"]');
+  terms.regions = [{ region: "US", price: 200 }, { region: "PH", price: 100 }];
+  await f.click('[data-go="buy"]');
+  await f.click('[data-go="detail"]');
+  assert.equal(f.doc.querySelector('[data-region][aria-pressed="true"]').dataset.region, "US");
+  assert.equal(f.doc.querySelector('.total').textContent, "¥200");
+  terms.regions = [{ region: "US", price: 120 }, { region: "PH", price: 120 }];
+  await f.click('[data-go="catalog"]');
+  assert.match(f.doc.querySelector('[data-item="chatgpt-plus"] .cost').textContent, /¥120 起菲律宾/);
+  assert.doesNotMatch(f.text(), /最低价/);
+});
+
+test("plan changes preserve only supported explicit regions and reload never substitutes a removed quote", async (t) => {
+  const terms = { ...offer, regions: [{ region: "US", price: 180 }, { region: "PH", price: 120 }] };
+  const f = await fixture(t, "manual", {}, terms);
+  f.state.offers.set("chatgpt-go", { ...offer, regions: [{ region: "PH", price: 90 }] });
+  await f.click('[data-go="catalog"]');
+  await openDetail(f);
+  await f.click('[data-region="US"]');
+  await f.click('[data-purpose="upgrade"]');
+  await f.click('[data-item="chatgpt-pro-100"]');
+  assert.equal(f.doc.querySelector('[data-region][aria-pressed="true"]').dataset.region, "US");
+  await f.click('[data-item="chatgpt-go"]');
+  assert.equal(f.doc.querySelector('[data-region][aria-pressed="true"]'), null);
+  await f.click('[data-go="buy"]');
+  assert.equal(f.doc.querySelector('#purchase'), null);
+  await f.click('[data-region="PH"]');
+  f.state.offers.get("chatgpt-go").regions = [];
+  await f.click('[data-go="buy"]');
+  await f.click('[data-go="detail"]');
+  assert.ok(f.doc.querySelector('[data-go="buy"]').disabled);
+  assert.match(f.text(), /菲律宾报价已下架/);
+  await f.click('[data-go="resetRegion"]');
+  assert.equal(f.doc.querySelector('.total').textContent, "¥139");
+  assert.doesNotMatch(f.text(), /标准价/);
+});
+
+test("default fulfillment omits region copy while historical named non-ChatGPT orders retain it", async (t) => {
+  const f = await fixture(t, "zpay", { service: "claude-pro", stage: "paid", paymentState: "paid", paymentUrl: null, fulfillment: { ...fulfillment, region: "default" } });
+  await f.click('[data-order]');
+  assert.match(f.text(), /续费/);
+  assert.doesNotMatch(f.text(), /地区|标准价/);
+  f.state.status.fulfillment.region = "US";
+  await f.click('[data-go="refresh"]');
+  assert.match(f.text(), /美国 · 续费/);
+  assert.ok(f.doc.querySelector('[data-go="claim"]'));
 });

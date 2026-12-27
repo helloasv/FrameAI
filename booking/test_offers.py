@@ -133,17 +133,81 @@ class OfferTests(StoreFixture, unittest.TestCase):
             with self.subTest(changes=changes), self.assertRaises(booking.PriceChanged):
                 self.store.create(dict(self.purchase(), **changes), 1)
         value = dict(self.purchase(), expectedPrice=150, selection=selection(region="default", purpose="renew"))
-        with self.assertRaises(booking.PriceChanged):
-            self.store.create(dict(value, selection=selection(region="default", autoSubmit=True)), 1)
+        for automatic in (None, False, True):
+            choice = selection(region="default", purpose="renew")
+            if automatic is not None:
+                choice["autoSubmit"] = automatic
+            with self.subTest(autoSubmit=automatic), self.assertRaises(booking.PriceChanged):
+                self.store.create(dict(value, selection=choice), 1)
+        self.store.set_offer(dict(offer(), regions=[]), "synthetic-admin")
         receipt, _ = self.store.create(value, 1)
         self.assertEqual(receipt["price"], 150)
         self.assertEqual(self.progress(receipt["orderId"])["fulfillment"]["region"], "default")
-        self.store.set_offer(dict(offer(), regions=[]), "synthetic-admin")
         with self.assertRaises(booking.PriceChanged):
             self.store.create(self.purchase(), 1)
         self.store.set_price("chatgpt-plus", None)
         with self.assertRaises(booking.PriceChanged):
             self.store.create(dict(value, requestId=str(uuid.uuid4())), 1)
+
+    def test_only_chatgpt_memberships_allow_regional_offers(self):
+        self.assertEqual(booking.CHATGPT_MEMBERSHIPS,
+                         {"chatgpt-plus", "chatgpt-go", "chatgpt-pro-100", "chatgpt-pro-200", "chatgpt-pro-500"})
+        for service in sorted(booking.CHATGPT_MEMBERSHIPS):
+            with self.subTest(service=service):
+                self.store.set_offer(dict(offer(), service=service), "synthetic-admin")
+                item = next(item for item in self.store.catalog(True)["items"] if item["id"] == service)
+                self.assertEqual(item["offer"]["regions"], [{"region": "US", "price": 180}])
+        for index, service in enumerate(sorted(booking.MEMBERSHIPS - booking.CHATGPT_MEMBERSHIPS)):
+            with self.subTest(service=service):
+                self.store.set_price(service, 150)
+                self.store.set_offer(dict(offer(), service=service, regions=[]), "synthetic-admin")
+                # v7 databases may retain regional prices from an earlier catalog.
+                with self.store.connection() as db:
+                    db.execute("INSERT INTO regional_prices VALUES (?,?,?)", (service, "US", 180))
+                item = next(item for item in self.store.catalog(True)["items"] if item["id"] == service)
+                self.assertEqual(item["offer"], {"fee": 6, "minutes": 30, "regions": []})
+                with self.assertRaises(booking.PortalError) as error:
+                    self.store.set_offer(dict(offer(), service=service), "synthetic-admin")
+                self.assertEqual((error.exception.status, error.exception.code), (400, "invalid_offer"))
+                with self.assertRaises(booking.PriceChanged):
+                    self.store.create(dict(self.purchase(), service=service), 1)
+                flat = dict(self.purchase(), service=service, expectedPrice=150,
+                            selection=selection(region="default"))
+                receipt, _ = self.store.create(flat, 1 if index < 4 else 2)
+                self.assertEqual(receipt["price"], 150)
+                self.store.set_offer(dict(offer(), service=service, regions=[]), "synthetic-admin")
+                with self.store.connection() as db:
+                    self.assertEqual(db.execute("SELECT count(*) FROM regional_prices WHERE service=?",
+                                                (service,)).fetchone()[0], 0)
+
+    def test_web_without_selection_reselects_but_desktop_and_old_receipts_survive(self):
+        self.store.set_offer(dict(offer(), regions=[]), "synthetic-admin")
+        old = payload(service="chatgpt-plus", expectedPrice=150)
+        receipt, _ = self.store.create(old, 1)
+        self.store.set_offer(offer(), "synthetic-admin")
+        self.assertEqual(self.store.create(old, 1), (receipt, False))
+        for expected in (150, None):
+            fresh = payload(service="chatgpt-plus", expectedPrice=expected)
+            with self.subTest(expected=expected), self.assertRaises(booking.PriceChanged):
+                self.store.create(fresh, 1)
+        desktop, _ = self.store.create(payload(service="chatgpt-plus", expectedPrice=150))
+        self.assertEqual(desktop["price"], 150)
+        self.store.set_price("chatgpt-plus", None)
+        inquiry, _ = self.store.create(payload(service="chatgpt-plus", expectedPrice=None), 1)
+        self.assertIsNone(inquiry["price"])
+
+    def test_historical_nonchatgpt_region_replay_and_status_survive(self):
+        self.store.set_price("claude-pro", 180)
+        self.store.set_offer(dict(offer(), service="claude-pro", regions=[]), "synthetic-admin")
+        value = dict(self.purchase(), service="claude-pro", selection=selection(region="default"))
+        receipt, _ = self.store.create(value, 1)
+        with self.store.connection() as db:
+            db.execute("UPDATE fulfillments SET region='US' WHERE order_id=?", (receipt["orderId"],))
+            db.execute("INSERT INTO regional_prices VALUES ('claude-pro','US',180)")
+        value["selection"] = selection()
+        self.store.set_price("claude-pro", 200)
+        self.assertEqual(self.store.create(value, 1), (receipt, False))
+        self.assertEqual(self.progress(receipt["orderId"])["fulfillment"]["region"], "US")
 
     def test_old_receipt_replay_survives_reprice_but_changed_selection_conflicts(self):
         value = self.purchase()

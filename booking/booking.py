@@ -28,6 +28,7 @@ GUIDANCE_IDS = {"install", "setup"}
 SERVICES = {service: (service, {"install": 29, "setup": 59}.get(service)) for service in SERVICE_IDS}
 SCHEMA_VERSION = 7
 MEMBERSHIPS = set(SERVICE_IDS) - GUIDANCE_IDS - {"codex-credits"}
+CHATGPT_MEMBERSHIPS = {"chatgpt-plus", "chatgpt-pro-100", "chatgpt-pro-200", "chatgpt-pro-500", "chatgpt-go"}
 REGIONS = ("US", "PH", "CL", "JP", "EG", "DE", "MX", "SE")
 PURPOSES = ("open", "upgrade", "renew")
 PAYMENT_RETRY_SECONDS = 60
@@ -305,7 +306,8 @@ class Store:
                 for s, fee, minutes in db.execute("SELECT service,fee,minutes FROM membership_offers"):
                     items[s]["offer"] = {"fee": fee, "minutes": minutes, "regions": []}
                 for s, region, price in db.execute("SELECT service,region,price FROM regional_prices ORDER BY region"):
-                    items[s]["offer"]["regions"].append({"region": region, "price": price})
+                    if s in CHATGPT_MEMBERSHIPS:
+                        items[s]["offer"]["regions"].append({"region": region, "price": price})
         return {"items": list(items.values())}
 
     def set_offer(self, value, actor):
@@ -313,7 +315,8 @@ class Store:
         service, regions = value["service"], value["regions"]
         fee, minutes = checked_terms(value)
         if (not isinstance(service, str) or service not in MEMBERSHIPS or
-                not isinstance(regions, list) or len(regions) > len(REGIONS)):
+                not isinstance(regions, list) or len(regions) > len(REGIONS) or
+                (service not in CHATGPT_MEMBERSHIPS and regions)):
             raise PortalError(400, "invalid_offer")
         enabled = {}
         for entry in regions:
@@ -403,17 +406,21 @@ class Store:
                 return {"orderId": old["order_id"], "price": old["receipt_price"], "status": "pending"}, False
             order_id, now = str(uuid.uuid4()), int(time.time())
             price = db.execute("SELECT price FROM catalog WHERE service=?", (value["service"],)).fetchone()[0]
+            regional = value["service"] in CHATGPT_MEMBERSHIPS and db.execute(
+                "SELECT 1 FROM regional_prices WHERE service=? LIMIT 1", (value["service"],)).fetchone()
+            if owner is not None and not choice and price is not None and regional:
+                raise PriceChanged()
             if choice:
                 terms = db.execute("SELECT fee,minutes FROM membership_offers WHERE service=?",
                                    (value["service"],)).fetchone()
                 if not terms or tuple(terms) != (choice["fee"], choice["minutes"]):
                     raise PriceChanged()
-                # A new checkout that saw only a standard price must reselect
-                # after the first regional offers go live. Keep old clients intact.
-                if choice["region"] == "default" and choice.get("autoSubmit") and db.execute(
-                        "SELECT 1 FROM regional_prices WHERE service=? LIMIT 1", (value["service"],)).fetchone():
+                # Explicit membership checkouts must use an enabled region.
+                if choice["region"] == "default" and regional:
                     raise PriceChanged()
                 if choice["region"] != "default":
+                    if value["service"] not in CHATGPT_MEMBERSHIPS:
+                        raise PriceChanged()
                     region = db.execute("SELECT price FROM regional_prices WHERE service=? AND region=?",
                                         (value["service"], choice["region"])).fetchone()
                     if region is None:
