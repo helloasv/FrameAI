@@ -2266,7 +2266,7 @@ export function renderPaymentQR(element, url, mode) {
   element.replaceChildren();
   if (typeof url !== 'string' || !(
     /^https:\/\/qr\.alipay\.com\/[a-zA-Z0-9_-]{6,160}(?![\s\S])/.test(url) ||
-    (mode === 'zpay' && /^https:\/\/zpayz\.cn\/pay\/[A-Za-z0-9/_-]{1,160}(?![\s\S])/.test(url))
+    (['alipay', 'zpay'].includes(mode) && /^https:\/\/zpayz\.cn\/pay\/[A-Za-z0-9/_-]{1,160}(?![\s\S])/.test(url))
   )) {
     throw new TypeError('Unsupported payment destination');
   }

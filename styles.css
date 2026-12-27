@@ -763,8 +763,6 @@ details a {
     margin: 0 0 16px;
   }
 }
-.fee-breakdown { color: var(--muted); font-size: 13px; line-height: 1.8; margin: 14px 0 20px; }
-.fee-breakdown strong { color: var(--ink); white-space: nowrap; }
 .selection-summary { border-radius: 12px; background: var(--wash); padding: 14px; margin: 18px 0; }
 .fulfillment { margin: 24px 0; padding: 22px; border: 1px solid var(--line); border-radius: 16px; background: var(--wash); }
 .fulfillment h2 { font-size: 20px; margin-bottom: 10px; }
@@ -909,7 +907,6 @@ details a {
 }
 .buy-row { margin: 22px 0 0; flex-wrap: wrap; }
 .total { font-size: 32px; letter-spacing: -.045em; font-variant-numeric: tabular-nums; }
-.buy-row .fee-breakdown { font-size: 12px; margin: 2px 0 0; }
 .buy {
   min-width: 156px;
   min-height: 54px;
@@ -940,6 +937,12 @@ details a {
 .receipt .progress li[aria-current] { color: var(--ink); }
 .receipt .fulfillment { padding: 12px 18px; margin: 16px 0 0; border: none; }
 .fulfillment p { margin: 0; }
+.account-target { border-top: 1px solid #28665929; margin-top: 12px; padding: 16px 0 6px; }
+.account-target h2 { font-size: 18px; letter-spacing: -.02em; margin: 0 0 6px; }
+.account-target strong { overflow-wrap: anywhere; }
+.target-choices { display: flex; gap: 10px; flex-wrap: wrap; margin: 14px 0 10px; }
+.target-choices button { flex: 1 1 176px; font-size: 14px; padding-inline: 10px; }
+.account-target .hint { font-size: 12px; line-height: 1.65; }
 .pay b { display: block; }
 @media (hover: hover) {
   .buy:hover:not(:disabled)::after { transform: scale(1); }

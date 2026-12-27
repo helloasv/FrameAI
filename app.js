@@ -53,12 +53,12 @@ export function validStatus(body, id) {
     (body.paymentDisplay === undefined || ['qr', 'link'].includes(body.paymentDisplay)) &&
     (body.paymentIssue === undefined || body.paymentIssue === null || ['unavailable', 'balance'].includes(body.paymentIssue)) &&
     (body.canRequestQr === undefined || typeof body.canRequestQr === 'boolean') &&
-    (body.paymentUrl === null || (body.stage === 'awaiting_payment' && body.price !== null && typeof body.paymentUrl === 'string' && (paymentPattern.test(body.paymentUrl) || (body.paymentMode === 'zpay' && /^https:\/\/zpayz\.cn\/pay\/[A-Za-z0-9\/_-]{1,160}(?![\s\S])/.test(body.paymentUrl)) || (body.paymentMode === 'zpay' && body.paymentState === 'waiting' && /^https:\/\/ai\.thelinkfx\.com\/api\/zpay\/pay\/[a-f0-9]{48}(?![\s\S])/.test(body.paymentUrl))))) &&
+    (body.paymentUrl === null || (body.stage === 'awaiting_payment' && body.price !== null && typeof body.paymentUrl === 'string' && (paymentPattern.test(body.paymentUrl) || (['alipay', 'zpay'].includes(body.paymentMode) && body.paymentState === 'waiting' && /^https:\/\/zpayz\.cn\/pay\/[A-Za-z0-9\/_-]{1,160}(?![\s\S])/.test(body.paymentUrl)) || (['alipay', 'zpay'].includes(body.paymentMode) && body.paymentState === 'waiting' && /^https:\/\/ai\.thelinkfx\.com\/api\/zpay\/pay\/[a-f0-9]{48}(?![\s\S])/.test(body.paymentUrl))))) &&
     (body.fulfillment === undefined || (body.fulfillment &&
     (body.fulfillment.autoSubmit === undefined || (body.fulfillment.autoSubmit === true &&
       body.fulfillment.cdk === undefined && body.fulfillment.claimState !== 'ready' &&
       (!['paid', 'processing', 'done'].includes(body.stage) || (body.fulfillment.claimState === 'claimed' && body.fulfillment.claimedAt != null)))) &&
-    ['default', 'US', 'PH', 'CL', 'JP', 'EG', 'DE', 'MX', 'SE'].includes(body.fulfillment.region) && ['open', 'upgrade', 'renew'].includes(body.fulfillment.purpose) && Number.isSafeInteger(body.fulfillment.fee) && body.fulfillment.fee >= 0 && Number.isSafeInteger(body.fulfillment.minutes) && body.fulfillment.minutes > 0 && ['unpaid', 'ready', 'claimed'].includes(body.fulfillment.claimState) && (body.fulfillment.claimedAt === null || (Number.isSafeInteger(body.fulfillment.claimedAt) && body.fulfillment.claimedAt > 0)) && (body.fulfillment.cdk === undefined || (['paid', 'processing', 'done'].includes(body.stage) && body.fulfillment.claimState !== 'unpaid' && typeof body.fulfillment.cdk === 'string' && /^FA-(?:[A-Z0-9]{5}-){3}[A-Z0-9]{5}(?![\s\S])/.test(body.fulfillment.cdk))))) &&
+    ['default', 'US', 'PH', 'CL', 'JP', 'EG', 'DE', 'MX', 'SE'].includes(body.fulfillment.region) && ['open', 'upgrade', 'renew'].includes(body.fulfillment.purpose) && (body.fulfillment.fee === undefined || (Number.isSafeInteger(body.fulfillment.fee) && body.fulfillment.fee >= 0)) && Number.isSafeInteger(body.fulfillment.minutes) && body.fulfillment.minutes > 0 && ['unpaid', 'ready', 'claimed'].includes(body.fulfillment.claimState) && (body.fulfillment.claimedAt === null || (Number.isSafeInteger(body.fulfillment.claimedAt) && body.fulfillment.claimedAt > 0)) && (body.fulfillment.cdk === undefined || (['paid', 'processing', 'done'].includes(body.stage) && body.fulfillment.claimState !== 'unpaid' && typeof body.fulfillment.cdk === 'string' && /^FA-(?:[A-Z0-9]{5}-){3}[A-Z0-9]{5}(?![\s\S])/.test(body.fulfillment.cdk))))) &&
     (body.contact === null || (['wechat', 'email'].includes(body.contact?.kind) && typeof body.contact.value === 'string' && body.contact.value.trim().length > 0 && body.contact.value.length <= 254 && !/[\u0000-\u001f\u007f]/.test(body.contact.value)));
 }
 export function deliveryGuide(service) {
@@ -215,16 +215,17 @@ export function mountShop(root, api) {
     get('.ms-order-summary').textContent = titles.get(body.service) + ' · 1 份 · 订单金额：' + (body.price === null ? '待人工报价' : priceText(body.price));
     get('.ms-order-stage').textContent = stages[body.stage][0];
     get('.ms-order-next').textContent = stages[body.stage][1];
-    const payable = body.stage === 'awaiting_payment' && !body.paymentUrl?.startsWith('https://ai.thelinkfx.com/api/zpay/pay/');
+    const automatic = ['alipay', 'zpay'].includes(body.paymentMode);
+    const payable = body.stage === 'awaiting_payment' && (!automatic || body.paymentState === 'waiting') && !body.paymentUrl?.startsWith('https://ai.thelinkfx.com/api/zpay/pay/');
     get('.ms-pay').hidden = !(payable && body.paymentUrl);
-    get('.ms-report').hidden = !payable;
+    get('.ms-report').hidden = !payable || automatic;
     get('.ms-payment-note').hidden = !payable;
     get('.ms-payment-note').textContent = body.paymentUrl ? '本单金额 ' + priceText(body.price) + '。进入支付宝后请核对收款商户和准确金额；不符请停止并请求客服。' : '本单尚未配置有效的商户付款链接，请请求客服，勿向其他链接付款。';
     clearQR();
-    if (payable && body.paymentUrl && !(body.paymentMode === 'zpay' && body.paymentDisplay === 'link')) {
-      void import('./order-qr.js?v=0b1a26121f59').then(({renderPaymentQR}) => {
+    if (payable && body.paymentUrl && !(automatic && body.paymentDisplay === 'link')) {
+      void import('./order-qr.js?v=f3a41e4b99f4').then(({renderPaymentQR}) => {
         if (dead || orderStatus !== body || !ordersModal.open) return;
-        renderPaymentQR(get('.ms-payment-qr'), body.paymentUrl);
+        renderPaymentQR(get('.ms-payment-qr'), body.paymentUrl, body.paymentMode);
         get('.ms-payment-qr').hidden = false;
       }).catch(() => { /* The validated payment button remains available. */ });
     }
@@ -244,7 +245,7 @@ export function mountShop(root, api) {
     if (!orderIdPattern.test(identity.orderId)) return lookupError('请检查订单号格式。');
     if (!api.status) return lookupError('当前版本暂不支持查单，请使用官网的“我的订单”。');
     if (action !== 'read' && (!orderStatus || !lastOrder || lastOrder.orderId !== identity.orderId || lastOrder.email !== identity.email)) return;
-    if (action === 'reported' && orderStatus.stage !== 'awaiting_payment') return;
+    if (action === 'reported' && (orderStatus.stage !== 'awaiting_payment' || ['alipay', 'zpay'].includes(orderStatus.paymentMode))) return;
     if (action === 'support' && orderStatus.supportRequested) return;
     stopWatch();
     lastOrder = identity;
@@ -312,7 +313,7 @@ export function mountShop(root, api) {
   get('.ms-report').addEventListener('click', () => { void queryOrder('reported'); });
   get('.ms-pay').addEventListener('click', async () => {
     const body = orderStatus;
-    if (dead || statusBusy || !ordersModal.open || body?.stage !== 'awaiting_payment' || !paymentPattern.test(body.paymentUrl) || !api.openPayment) return;
+    if (dead || statusBusy || !ordersModal.open || body?.stage !== 'awaiting_payment' || (['alipay', 'zpay'].includes(body.paymentMode) && body.paymentState !== 'waiting') || !paymentPattern.test(body.paymentUrl) || !api.openPayment) return;
     try { await api.openPayment(body.paymentUrl); }
     catch { if (!dead && orderStatus === body) lookupError('未能打开支付宝，请允许打开付款页面后重试，或请求客服。'); }
   });

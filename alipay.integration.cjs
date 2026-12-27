@@ -92,7 +92,7 @@ async function scenario() {
     const id=list[0].orderId;
     const stage=async()=> (await buyer.api("status",{orderId:id,action:"read"})).stage;
     assert.equal(list[0].price,150);
-    assert.deepEqual(sent[0].selection,{region:"default",purpose:"open",fee:0,minutes:30,autoSubmit:true});
+    assert.deepEqual(sent[0].selection,{region:"default",purpose:"open",minutes:30,autoSubmit:true});
     assert.equal(await stage(),"awaiting_payment");
     assert.equal((await buyer.api("purchase",sent[0])).orderId,id);
     assert.deepEqual(await request({op:"counts",id}),{verified:0,orders:1,amount:"150.00"});

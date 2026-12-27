@@ -155,7 +155,7 @@ async function main() {
     await other.api("register", account("other"));
     await admin.api("offer", { service: "chatgpt-plus", fee: 6, minutes: 30, regions: [{ region: "US", price: 180 }] });
     const offerCatalog = await (await buyer.fetch("/api/catalog", { headers: { "X-FrameAI-Offers": "1" } })).json();
-    assert.deepEqual(offerCatalog.items.find((item) => item.id === "chatgpt-plus").offer, { fee: 6, minutes: 30, regions: [{ region: "US", price: 180 }] });
+    assert.deepEqual(offerCatalog.items.find((item) => item.id === "chatgpt-plus").offer, { minutes: 30, regions: [{ region: "US", price: 180 }] });
     // Current-price checkout uses the default region when no regional offers exist.
     await admin.api("offer", { service: "chatgpt-plus", fee: 6, minutes: 30, regions: [] });
     await staffA.api("price", { service: "chatgpt-plus", price: 999 }, 403);
@@ -287,12 +287,12 @@ async function main() {
       const order = orders.find((item) => !orderIds.includes(item.orderId));
       assert.ok(order, "new account-owned order");
       assert.equal(order.price, price);
-      assert.deepEqual(order.fulfillment, { region: "default", purpose: "open", fee: 6, minutes: 30, claimState: "unpaid", claimedAt: null, autoSubmit: true });
+      assert.deepEqual(order.fulfillment, { region: "default", purpose: "open", minutes: 30, claimState: "unpaid", claimedAt: null, autoSubmit: true });
       orderIds.push(order.orderId);
       const purchase = JSON.parse(
         requests.findLast((item) => item.route === "/api/portal/purchase").body,
       );
-      assert.deepEqual(purchase.selection, { region: "default", purpose: "open", fee: 6, minutes: 30, autoSubmit: true });
+      assert.deepEqual(purchase.selection, { region: "default", purpose: "open", minutes: 30, autoSubmit: true });
       assert.equal(
         (await buyer.api("purchase", purchase)).orderId,
         order.orderId,
@@ -694,7 +694,7 @@ async function main() {
     assert.equal(adminDom.window.sessionStorage.length, 0);
     assert.deepEqual(errors, []);
     console.log(
-      "Portal integration passed: account and staff isolation, deep links, register/return, purchases/retries, QR and payment progress, included service fee, automatic paid handoff, legacy owner-only claim gate, repricing, login/reload; real workbench login, live price/contact changes, new order and confirmed payment link.",
+      "Portal integration passed: account and staff isolation, deep links, register/return, purchases/retries, QR and payment progress, single total, automatic paid handoff, legacy owner-only claim gate, repricing, login/reload; real workbench login, live price/contact changes, new order and confirmed payment link.",
     );
   } finally {
     workbench?.destroy();
