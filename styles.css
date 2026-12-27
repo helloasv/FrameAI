@@ -998,3 +998,67 @@ details a {
 
 .price-region { display: block; margin-top: 4px; font-size: 12px; font-weight: 460; color: var(--muted); line-height: 1.5; }
 .region-list .lowest-label { font-size: 11px; color: var(--teal); }
+
+/* One cover per brand keeps every monthly price visible without a carousel. */
+.picks { margin-bottom: 16px; align-items: start; }
+.plan-panel, .extras {
+  padding: 12px;
+  border: 1px solid #e5e9ec;
+  border-radius: 24px;
+  background: var(--paper);
+  box-shadow: 0 12px 34px -25px #16304333;
+}
+.plan-panel .cover { aspect-ratio: 2.2; }
+.plan-panel h2 {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 18px 10px 10px;
+  font-size: 21px;
+  letter-spacing: -.03em;
+}
+.plan-panel h2 svg { width: 25px; height: 25px; color: var(--brand); }
+.price-link {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px;
+  min-height: 54px;
+  border-radius: 12px;
+  font-weight: 550;
+}
+.plan-panel .price-link + .price-link { position: relative; }
+.plan-panel .price-link + .price-link::before {
+  content: "";
+  position: absolute;
+  inset: 0 10px auto;
+  height: 1px;
+  background: #edf0f2;
+}
+.price-link .cost {
+  width: auto;
+  padding: 0;
+  margin: 0;
+  align-items: center;
+  text-align: right;
+  white-space: nowrap;
+  font-size: 20px;
+}
+.price-link .cost b { font-size: 17px; font-variant-numeric: tabular-nums; letter-spacing: -.02em; }
+.price-link .price-region { margin: 0; letter-spacing: 0; }
+.price-link:hover, .price-link:focus-visible { color: var(--brand, var(--teal)); background: var(--tint, var(--wash)); }
+.extras { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-bottom: 26px; }
+.extras .price-link { font-size: 14px; min-height: 46px; }
+@media (max-width: 980px) {
+  .picks { gap: 10px; }
+  .plan-panel { padding: 8px; }
+  .price-link { padding: 9px 7px; font-size: 14px; }
+  .extras { grid-template-columns: 1fr; gap: 0; }
+}
+@media (max-width: 780px) {
+  .grid.picks { grid-template-columns: 1fr; gap: 16px; }
+  .plan-panel { padding: 12px; }
+  .plan-panel .cover { aspect-ratio: auto; height: clamp(106px, 32vw, 172px); }
+  .price-link { padding-inline: 10px; font-size: 15px; }
+}

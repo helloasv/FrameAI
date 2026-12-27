@@ -585,6 +585,22 @@ async function main() {
       145,
       "saved price read back from real server",
     );
+    aq("#pricing-entry").click();
+    await adminUntil(() => aq("#pricing-fx"), "private pricing read");
+    const changeInput = (selector, value) => {
+      const input = aq(selector);
+      input.value = value;
+      input.dispatchEvent(new adminDom.window.Event("input", { bubbles: true }));
+    };
+    const priceRow = '#pricing-rows input[aria-label^="ChatGPT Plus / "]';
+    changeInput("#pricing-fx", "2");
+    changeInput(priceRow + '[data-field="costUsd"]', "4");
+    changeInput(priceRow + '[data-field="commissionCny"]', "3");
+    assert.match(aq(priceRow).closest("tr").textContent, /134\.00/);
+    adminSubmit("#pricing-form", {});
+    await confirmAdmin();
+    assert.equal((await operator.api("price", { action: "pricing" })).settings.fx, 2);
+    aq(".pricing-heading button").click();
     adminSubmit("#contact-form", {
       wechat: "WorkbenchHelp",
       email: "workbench@example.invalid",
@@ -618,6 +634,9 @@ async function main() {
     newOrderButton.click();
     assert.equal(aq("#detail .order-id").textContent, newOrder.orderId);
     assert.match(aq("#detail").textContent, /other@example.invalid/);
+    assert.match(aq("#detail .profit-snapshot").textContent, /134\.00/);
+    const staffOrder = (await staffA.api("queue")).items.find((o) => o.orderId === newOrder.orderId);
+    assert.equal(Object.hasOwn(staffOrder, "profit"), false);
     assert.equal(
       aq("#quote-form"),
       null,
