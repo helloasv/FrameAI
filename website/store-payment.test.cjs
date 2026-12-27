@@ -118,6 +118,26 @@ async function fixture(t, mode = "alipay", extra = {}, offer = { fee: 6, minutes
   };
 }
 
+test("paid owners choose only an account reference, with no login data or open inputs", async (t) => {
+  for (const [action, target] of [["target_same","same"],["target_contact","contact"]]) {
+    const f = await fixture(t, "alipay", {
+      stage: "paid", paymentState: "paid", paymentUrl: null,
+      fulfillment: { autoSubmit: true, claimState: "claimed", claimedAt: 1800000000,
+        minutes: 30, region: "US", purpose: "open" },
+      targetHint: "a***@example.invalid", targetAvailable: true,
+    });
+    await f.click("[data-order]");
+    assert.match(f.text(), /确认办理账号/);
+    assert.match(f.text(), /a\*\*\*@example.invalid/);
+    assert.equal(f.doc.querySelector(".account-target input, .account-target textarea"), null);
+    f.state.status = {...f.state.status, targetAvailable: false, accountTarget: target};
+    await f.click('[data-go="' + action + '"]');
+    assert.deepEqual(f.calls.filter(c=>c.url.endsWith("/status")).at(-1).body, { orderId: id, action });
+    assert.equal(f.doc.querySelector(".target-choices"), null);
+    assert.match(f.text(), target === "same" ? /已选择下单邮箱/ : /已选择其他账号/);
+  }
+});
+
 test("automatic checkout copy and waiting QR avoid manual reporting and poll in five seconds", async (t) => {
   const f = await fixture(t);
   await f.click("[data-order]");
@@ -276,7 +296,7 @@ test("purchase failures never show a username error or permit overwriting an exi
   assert.match(f.text(), /changed@example.invalid/);
 });
 
-test("offers show lowest payable total, transparent fee, and selected region/purpose purchase", async (t) => {
+test("offers show final payable total and preserve selected region/purpose purchase", async (t) => {
   const f = await fixture(t, "zpay", {}, offer);
   assert.equal(f.calls.find(({ url }) => url === "/api/catalog").headers["X-FrameAI-Offers"], "1");
   await f.click('[data-go="catalog"]');
@@ -284,15 +304,18 @@ test("offers show lowest payable total, transparent fee, and selected region/pur
   await f.click('[data-item="chatgpt-plus"]');
   await f.click('[data-region="US"]');
   await f.click('[data-purpose="renew"]');
-  assert.match(f.text(), /套餐 ¥174 \+ 服务费 ¥6 = 实付 ¥180/);
-  assert.match(f.text(), /ZPAY 支付宝/);
+  assert.match(f.doc.querySelector(".buy-row .total").textContent, /¥180/);
+  assert.doesNotMatch(f.text(), /服务费|手续费|含费|ZPAY|聚合/);
+  assert.equal(f.doc.querySelector(".fee-breakdown"), null);
+  assert.match(f.text(), /支付宝/);
+  assert.doesNotMatch(f.text(), /ZPAY|聚合/);
   await f.click('[data-go="buy"]');
   assert.match(f.text(), /美国 · 续费/);
   f.state.purchaseFail = true;
   await submitPurchase(f);
   const first = f.calls.filter(({ url }) => url.endsWith("/purchase")).at(-1).body;
   assert.equal(first.expectedPrice, 180);
-  assert.deepEqual(first.selection, { region: "US", purpose: "renew", fee: 6, minutes: 30, autoSubmit: true });
+  assert.deepEqual(first.selection, { region: "US", purpose: "renew", minutes: 30, autoSubmit: true });
   await f.click('[data-go="detail"]');
   await f.click('[data-purpose="upgrade"]');
   await f.click('[data-go="buy"]');
@@ -353,7 +376,8 @@ test("paid owner sees code and claims without retyping, then sees real progress"
 test("ZPAY waiting payment has no manual report and refresh failures remove QR", async (t) => {
   const f = await fixture(t, "zpay", { paymentMode: "zpay", paymentUrl: "https://zpayz.cn/pay/SYNTHETIC_123" });
   await f.click("[data-order]");
-  assert.match(f.text(), /ZPAY 支付宝/);
+  assert.match(f.text(), /支付宝/);
+  assert.doesNotMatch(f.text(), /ZPAY|聚合/);
   assert.equal(f.doc.querySelector('[data-go="reported"]'), null);
   assert.ok([...f.timers.values()].some(({ ms }) => ms === 5000));
   f.state.fail = true;
@@ -362,11 +386,11 @@ test("ZPAY waiting payment has no manual report and refresh failures remove QR",
 });
 test("status validation confines ZPAY URLs to its exact allowed path and mode", async () => {
   const { validStatus } = await shared;
-  const status = { orderId: id, service: "chatgpt-plus", price: 139, stage: "awaiting_payment", supportRequested: false, contact: null, paymentMode: "zpay", paymentUrl: "https://zpayz.cn/pay/ABC_123/a" };
+  const status = { orderId: id, service: "chatgpt-plus", price: 139, stage: "awaiting_payment", supportRequested: false, contact: null, paymentMode: "zpay", paymentState: "waiting", paymentUrl: "https://zpayz.cn/pay/ABC_123/a" };
   assert.equal(validStatus(status, id), true);
   assert.equal(validStatus({...status, paymentUrl:"https://qr.alipay.com/SYNTHETIC_123"}, id), true);
   for (const paymentUrl of ["https://zpayz.cn/pay/abc?x=1", "https://zpayz.cn/pay/abc#x", "https://zpayz.cn/pay/abc\n", "https://zpayz.cn/other/abc", "https://zpayz.cn.evil.invalid/pay/abc", "https://zpayz.cn/pay/../abc", "http://zpayz.cn/pay/abc", "https://zpayz.cn/pay/" + "a".repeat(161)]) assert.equal(validStatus({ ...status, paymentUrl }, id), false, paymentUrl);
-  assert.equal(validStatus({ ...status, paymentMode: "alipay" }, id), false);
+  assert.equal(validStatus({ ...status, paymentMode: "alipay" }, id), true);
   assert.equal(validStatus({ ...status, paymentMode: undefined }, id), false);
   assert.equal(validStatus({ ...status, fulfillment }, id), false, "unpaid status cannot disclose code");
 });
@@ -478,7 +502,7 @@ test("only five ChatGPT subscriptions accept regions; other memberships ignore s
     await submitPurchase(f);
     const request = f.calls.filter(({ url }) => url.endsWith("/purchase")).at(-1).body;
     assert.equal(request.expectedPrice, 139);
-    assert.deepEqual(request.selection, { region: "default", purpose: "renew", fee: 6, minutes: 30, autoSubmit: true });
+    assert.deepEqual(request.selection, { region: "default", purpose: "renew", minutes: 30, autoSubmit: true });
     await f.click('[data-go="catalog"]');
   }
 });
@@ -679,7 +703,7 @@ test("hosted cashier accepts exact owner URLs but never encodes them as QR", asy
     assert.throws(() => renderPaymentQR(node, paymentUrl, "zpay"), /Unsupported/);
     assert.equal(node.children.length, 0);
   }
-  for (const changed of [{paymentMode:"alipay"}, {paymentMode:undefined}, {paymentState:"review"}, {paymentState:undefined}, {stage:"cancelled"}, {stage:"paid"}])
+  for (const changed of [{paymentMode:"manual"}, {paymentMode:undefined}, {paymentState:"review"}, {paymentState:undefined}, {stage:"cancelled"}, {stage:"paid"}])
     assert.equal(validStatus({ ...f.state.status, ...changed }, id), false);
   assert.throws(() => renderPaymentQR(node, hostedUrl, "alipay"), /Unsupported/);
 });
@@ -687,7 +711,8 @@ test("hosted cashier accepts exact owner URLs but never encodes them as QR", asy
 test("owner hosted cashier rechecks before navigating and withdraws rejected or expired URLs", async (t) => {
   const f = await fixture(t, "zpay", { paymentMode: "zpay", paymentUrl: hostedUrl });
   await f.click("[data-order]");
-  assert.match(f.text(), /ZPAY 支付宝/);
+  assert.match(f.text(), /支付宝/);
+  assert.doesNotMatch(f.text(), /ZPAY|聚合/);
   assert.equal(f.doc.querySelector('[data-go="pay"]').textContent, "打开支付宝收银台");
   assert.equal(f.doc.querySelector("#qr"), null);
   assert.ok(f.doc.querySelector('[data-go="pay"]'));
@@ -744,4 +769,67 @@ test("legacy email lookup never renders the owner hosted cashier", async (t) => 
   assert.equal(f.doc.querySelector("#qr"), null);
   assert.equal(f.doc.querySelector('[data-go="pay"]'), null);
   assert.equal(f.navigations.length, 0);
+});
+
+test('fee-free public offers and legacy offers show only final price across product, checkout, history, status and privacy', async t => {
+  const forbidden = /服务费|手续费|含费|ZPAY|聚合|套餐 ¥|fee/i;
+  for (const oldPayload of [false, true]) await t.test(oldPayload ? 'legacy payload' : 'public payload', async t => {
+    const publicOffer = { minutes: 30, regions: offer.regions, ...(oldPayload ? { fee: 6 } : {}) };
+    const publicFulfillment = { ...fulfillment };
+    if (!oldPayload) delete publicFulfillment.fee;
+    const f = await fixture(t, oldPayload ? 'zpay' : 'alipay', { stage: 'paid', paymentMode: oldPayload ? 'zpay' : 'alipay', paymentState: 'paid', paymentUrl: null, fulfillment: publicFulfillment }, publicOffer);
+    assert.doesNotMatch(f.text(), forbidden);
+    await f.click('[data-order]');
+    assert.match(f.text(), /¥139/);
+    assert.doesNotMatch(f.text(), forbidden);
+    assert.equal(f.doc.querySelector('.fee-breakdown'), null);
+    await f.click('[data-go="catalog"]');
+    await f.click('[data-item="chatgpt-plus"]');
+    await f.click('[data-region="US"]');
+    assert.equal(f.doc.querySelector('.buy-row .total').textContent, '¥180');
+    assert.doesNotMatch(f.text(), forbidden);
+    await f.click('[data-go="buy"]');
+    assert.doesNotMatch(f.text(), forbidden);
+    assert.equal(f.doc.querySelectorAll('.receipt .line b').length, 1);
+    f.state.purchaseFail = true;
+    await submitPurchase(f);
+    const payload = f.calls.filter(c => c.url.endsWith('/purchase')).at(-1).body;
+    assert.equal(payload.expectedPrice, 180);
+    assert.equal(Object.hasOwn(payload.selection, 'fee'), false);
+    assert.equal(payload.selection.region, 'US');
+    await f.click('[data-go="privacy"]');
+    assert.doesNotMatch(f.text(), forbidden);
+    assert.match(f.text(), /支付服务接收付款人的 IP、支付流水号、商品名称和订单总额/);
+  });
+});
+
+test('alipay alias preserves explicit retry and renders provider payurl and hosted cashier as buttons only', async t => {
+  const f = await fixture(t, 'alipay', { ...unavailable, paymentMode: 'alipay' });
+  await f.click('[data-order]');
+  f.state.paymentCodeHandler = () => {
+    f.state.status = { ...f.state.status, paymentState: 'waiting', paymentIssue: null, canRequestQr: false, paymentUrl: hostedUrl };
+  };
+  await f.click('[data-go="payment-code"]');
+  assert.equal(f.calls.filter(c => c.url.endsWith('/payment-code')).length, 1);
+  assert.equal(f.doc.querySelector('#qr'), null);
+  assert.equal(f.doc.querySelector('[data-go="pay"]').textContent, '打开支付宝收银台');
+  await f.click('[data-go="pay"]');
+  assert.equal(f.navigations.length, 1);
+  for (const paymentUrl of ['https://zpayz.cn/pay/SYNTHETIC_123', 'https://qr.alipay.com/SYNTHETIC_123']) {
+    f.state.status = { ...f.state.status, paymentUrl, paymentDisplay: 'link' };
+    await f.click('[data-go="refresh"]');
+    assert.equal(f.doc.querySelector('#qr'), null);
+    assert.ok(f.doc.querySelector('[data-go="pay"]'));
+    assert.doesNotMatch(f.text(), /ZPAY|聚合/);
+  }
+});
+
+test('legacy offer fee remains validated when present and malformed fee-free offers fail closed', async t => {
+  for (const fee of [null, -1, 0.5, '6']) {
+    const f = await fixture(t, 'alipay', {}, { ...offer, fee });
+    await f.click('[data-go="catalog"]');
+    await f.click('[data-item="chatgpt-plus"]');
+    assert.equal(f.doc.querySelector('[data-go="buy"]').disabled, true);
+    assert.match(f.text(), /暂无报价/);
+  }
 });

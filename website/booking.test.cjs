@@ -662,3 +662,61 @@ test('orders deep link works without catalog and actual status transport omits i
   assert.equal(clicked.referrerPolicy,'no-referrer');
   assert.equal(f.dom.window.location.search,'?orders=1&service=setup');
 });
+
+test('public fulfillment omits fee while legacy fee is validated and trusted automatic aliases require waiting', async () => {
+  const { validStatus } = await app;
+  const fulfillment = { region: 'US', purpose: 'renew', minutes: 30, claimState: 'claimed', claimedAt: 1800000000, autoSubmit: true };
+  const paid = statusBody('paid', { paymentMode: 'alipay', paymentState: 'paid', fulfillment });
+  assert.equal(validStatus(paid, sampleId), true);
+  assert.equal(validStatus({ ...paid, fulfillment: { ...fulfillment, fee: 6 } }, sampleId), true);
+  for (const fee of [null, -1, 0.1, '6']) assert.equal(validStatus({ ...paid, fulfillment: { ...fulfillment, fee } }, sampleId), false);
+  const urls = ['https://zpayz.cn/pay/SYNTHETIC_123/a', 'https://ai.thelinkfx.com/api/zpay/pay/' + 'a1'.repeat(24)];
+  for (const paymentUrl of urls) {
+    for (const paymentMode of ['alipay', 'zpay']) {
+      const waiting = statusBody('awaiting_payment', { paymentMode, paymentState: 'waiting', paymentUrl });
+      assert.equal(validStatus(waiting, sampleId), true);
+      for (const paymentState of [undefined, 'creating', 'review', 'paid']) assert.equal(validStatus({ ...waiting, paymentState }, sampleId), false);
+      for (const stage of ['pending', 'paid', 'processing', 'done', 'cancelled']) assert.equal(validStatus({ ...waiting, stage }, sampleId), false);
+      for (const bad of [paymentUrl + '\n', paymentUrl + '?x=1', paymentUrl + '#x', paymentUrl.replace('.cn/', '.cn.evil.invalid/'), paymentUrl.replace('https:', 'http:')].filter(url => url !== paymentUrl)) assert.equal(validStatus({ ...waiting, paymentUrl: bad }, sampleId), false, bad);
+    }
+    for (const paymentMode of [undefined, 'manual', 'unknown']) assert.equal(validStatus(statusBody('awaiting_payment', { paymentMode, paymentState: 'waiting', paymentUrl }), sampleId), false);
+  }
+  assert.equal(validStatus(statusBody('awaiting_payment'), sampleId), true, 'legacy manual Alipay QR remains valid');
+});
+
+test('QR rendering accepts only exact trusted aliases and never turns hosted cashier into a code', async t => {
+  const { renderPaymentQR } = await import(uri(source('order-qr.js')));
+  const f = documentFixture(t);
+  const node = f.document.createElement('div');
+  for (const mode of ['alipay', 'zpay']) {
+    renderPaymentQR(node, 'https://zpayz.cn/pay/SYNTHETIC_123', mode);
+    assert.equal(node.querySelector('svg').getAttribute('aria-label'), '支付宝商户收款码，请核对收款方和金额');
+    assert.throws(() => renderPaymentQR(node, 'https://ai.thelinkfx.com/api/zpay/pay/' + 'a1'.repeat(24), mode), /Unsupported/);
+    assert.equal(node.children.length, 0);
+  }
+  for (const mode of [undefined, 'manual', 'unknown']) assert.throws(() => renderPaymentQR(node, 'https://zpayz.cn/pay/SYNTHETIC_123', mode), /Unsupported/);
+});
+
+test('legacy lookup keeps automatic reports disabled and withdraws payment outside waiting', async t => {
+  const actions = [], opened = [];
+  let body = statusBody('awaiting_payment', { paymentMode: 'alipay', paymentState: 'waiting', paymentDisplay: 'link' });
+  const f = await fixture(t, { status: async request => { actions.push(request.action); return { status: 200, body }; }, openPayment: async url => opened.push(url) });
+  lookupOrder(f);
+  await tick();
+  assert.equal(f.get('.ms-report').hidden, true);
+  assert.equal(f.get('.ms-pay').hidden, false);
+  assert.equal(f.get('.ms-payment-qr').hidden, true);
+  f.get('.ms-report').click();
+  await tick();
+  assert.equal(actions.includes('reported'), false);
+  f.get('.ms-pay').click();
+  await tick();
+  assert.equal(opened.length, 1);
+  body = { ...body, paymentState: 'review', paymentUrl: null };
+  f.get('.ms-status-refresh').click();
+  await tick();
+  assert.equal(f.get('.ms-pay').hidden, true);
+  f.get('.ms-pay').click();
+  await tick();
+  assert.equal(opened.length, 1);
+});

@@ -69,7 +69,7 @@ class OfferTests(StoreFixture, unittest.TestCase):
         detailed = handler.do_GET()[1]["items"]
         self.assertEqual({item["id"] for item in detailed if "offer" in item}, booking.MEMBERSHIPS)
         item = next(item for item in detailed if item["id"] == "chatgpt-plus")
-        self.assertEqual(item["offer"], {"fee": 6, "minutes": 30, "regions": [{"region": "US", "price": 180}]})
+        self.assertEqual(item["offer"], {"minutes": 30, "regions": [{"region": "US", "price": 180}]})
         self.store.set_offer(dict(offer(), fee=0, minutes=10080, regions=[]), "synthetic-admin")
         item = next(item for item in self.store.catalog(True)["items"] if item["id"] == "chatgpt-plus")
         self.assertEqual(item["price"], 150)

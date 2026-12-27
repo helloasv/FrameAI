@@ -87,8 +87,8 @@ def checked_terms(value):
 
 
 def checked_selection(value):
-    fields(value, ("region", "purpose", "fee", "minutes"), ("autoSubmit",))
-    checked_terms(value)
+    fields(value, ("region", "purpose", "minutes"), ("fee", "autoSubmit"))
+    checked_terms(dict(value, fee=value.get("fee", 0)))
     if value["purpose"] not in PURPOSES or value["region"] not in ("default", *REGIONS):
         raise PortalError(400, "invalid_selection")
     if "autoSubmit" in value and type(value["autoSubmit"]) is not bool:
@@ -141,7 +141,7 @@ def validate_email(email):
         raise InvalidBooking("invalid email")
 
 
-def validate_progress(raw):
+def validate_progress(raw, *, portal=False):
     try:
         value = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_object)
     except (UnicodeDecodeError, ValueError, RecursionError) as exc:
@@ -155,7 +155,8 @@ def validate_progress(raw):
         validate_email(value["email"])
     except ValueError as exc:
         raise OrderNotFound() from exc
-    if not isinstance(value["action"], str) or value["action"] not in ("read", "support", "reported"):
+    actions = ("read", "support", "reported", "target_same", "target_contact") if portal else ("read", "support", "reported")
+    if not isinstance(value["action"], str) or value["action"] not in actions:
         raise InvalidBooking("invalid action")
     value["orderId"] = str(parsed)
     return value
@@ -574,6 +575,8 @@ class Store:
                     previous = {key: options[key] for key in ("region", "purpose", "fee", "minutes")}
                     if options["auto_submit"]:
                         previous["autoSubmit"] = True
+                if choice is not None and options and "fee" not in choice:
+                    choice["fee"] = options["fee"]
                 if (previous != choice or
                         (choice and old["receipt_price"] != value["expectedPrice"])):
                     raise Conflict()
@@ -588,8 +591,10 @@ class Store:
             if choice:
                 terms = db.execute("SELECT fee,minutes FROM membership_offers WHERE service=?",
                                    (value["service"],)).fetchone()
-                if not terms or tuple(terms) != (choice["fee"], choice["minutes"]):
+                if not terms or terms["minutes"] != choice["minutes"] or (
+                        "fee" in choice and terms["fee"] != choice["fee"]):
                     raise PriceChanged()
+                choice["fee"] = terms["fee"]
                 # Explicit membership checkouts must use an enabled region.
                 if choice["region"] == "default" and regional:
                     raise PriceChanged()
@@ -990,6 +995,39 @@ class Store:
                 (int(time.time()) - RETENTION_SECONDS, max(1, min(limit, 1000)))).fetchall()
             return [self._admin(row) for row in rows]
 
+    @staticmethod
+    def _target_choices(db, order_id=None):
+        rows = db.execute("""SELECT order_id,action FROM portal_audit
+            WHERE action IN ('target_same','target_contact') AND actor='owner'""" +
+            (" AND order_id=?" if order_id else "") + " ORDER BY audit_id",
+            (order_id,) if order_id else ()).fetchall()
+        choices = {}
+        for row in rows:
+            choices.setdefault(row["order_id"], row["action"].removeprefix("target_"))
+        return choices
+
+    @staticmethod
+    def _target_eligible(db, row):
+        if row["service"] not in MEMBERSHIPS or row["stage"] not in ("paid", "processing"):
+            return False
+        if row["_payment_state"] not in (None, "paid"):
+            return False
+        claimed = db.execute("SELECT claimed_at FROM fulfillments WHERE order_id=?", (row["order_id"],)).fetchone()
+        if not claimed or claimed[0] is None:
+            return False
+        return db.execute("""SELECT 1 FROM portal_audit WHERE order_id=?
+            AND action IN ('submitted','hold','done') LIMIT 1""", (row["order_id"],)).fetchone() is None
+
+    def _target_fields(self, db, row):
+        choice = self._target_choices(db, row["order_id"]).get(row["order_id"])
+        result = {"accountTarget": choice} if choice else {}
+        if self._target_eligible(db, row):
+            if not choice:
+                result["targetAvailable"] = True
+            local, domain = row["email"].split("@", 1)
+            result["targetHint"] = local[:1] + "***@" + domain
+        return result
+
     def progress(self, value, owner=None):
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -998,7 +1036,21 @@ class Store:
             if ((binding[0] if binding else None) != owner
                     or (owner is None and row["email"] != value["email"])):
                 raise OrderNotFound()
-            if value["action"] == "support":
+            if value["action"] in ("target_same", "target_contact"):
+                if owner is None:
+                    raise Conflict()
+                choice = value["action"].removeprefix("target_")
+                previous = self._target_choices(db, row["order_id"]).get(row["order_id"])
+                if previous:
+                    if previous != choice:
+                        raise Conflict()
+                else:
+                    if not self._target_eligible(db, row):
+                        raise Conflict()
+                    self.audit(db, "owner", value["action"], row["order_id"])
+                    if choice == "contact":
+                        db.execute("UPDATE order_progress SET support_requested=1 WHERE order_id=?", (row["order_id"],))
+            elif value["action"] == "support":
                 db.execute("UPDATE order_progress SET support_requested=1 WHERE order_id=?", (row["order_id"],))
             elif value["action"] == "reported":
                 if self._payment_fields(db, row["order_id"]):
@@ -1019,9 +1071,34 @@ class Store:
             if owner is not None:
                 result.update(payment)
                 result.update(self._fulfillment_fields(db, row["order_id"], include_code=True))
+                result.update(self._target_fields(db, row))
             return result
 
-    def mutate(self, order_id, action, amount=None, value=None, actor=None):
+    @staticmethod
+    def _operator_events(db, order_id=None):
+        # Read the event stream once for queue rendering, not once per order.
+        rows = db.execute("""SELECT a.order_id,a.action,u.username AS operator FROM portal_audit a
+            LEFT JOIN portal_users u ON u.username=a.actor AND u.role IN ('staff','admin')
+            JOIN order_progress p ON p.order_id=a.order_id
+            WHERE a.action IN ('confirmed','takeover','submitted','hold','done')
+            AND p.stage IN ('processing','done')""" + (" AND a.order_id=?" if order_id else "") +
+            " ORDER BY a.audit_id DESC", (order_id,) if order_id else ()).fetchall()
+        events = {}
+        for row in rows:
+            item = events.setdefault(row["order_id"], {})
+            if row["action"] in ("confirmed", "takeover") and "operator" not in item:
+                item["operator"] = row["operator"]
+            if row["action"] != "takeover" and "workState" not in item:
+                item["workState"] = row["action"] if row["action"] in ("submitted", "hold") else "claimed"
+        return events
+
+    def _operator_fields(self, db, order_id, stage, *, events=None):
+        # Audit IDs, rather than second-resolution timestamps, order handoffs.
+        event = (events if events is not None else self._operator_events(db, order_id)).get(order_id, {})
+        return {"operator": event.get("operator"),
+                "workState": "done" if stage == "done" else event.get("workState", "claimed")}
+
+    def mutate(self, order_id, action, amount=None, value=None, actor=None, *, expected_operator=None, _cli=False):
         if action in ("paylink", "paid", "reopen") and (amount is None or not valid_price(amount)):
             raise ValueError("positive whole price required")
         if action == "paylink" and (not isinstance(value, str) or not re.fullmatch(r"https://qr\.alipay\.com/[A-Za-z0-9_-]{6,160}", value)):
@@ -1035,10 +1112,30 @@ class Store:
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             row = self._order(db, order_id)
-            if self._payment_fields(db, order_id) and action not in ("contact", "resolve", "confirmed", "done"):
+            if self._payment_fields(db, order_id) and action not in ("contact", "resolve", "confirmed", "done", "submitted", "hold", "takeover"):
                 raise ValueError("automatic payment cannot be manually overridden")
             stage = row["stage"]
             target, status = stage, row["status"]
+            # Only the restricted CLI retains its historical idempotent updates.
+            cli = actor is None or _cli
+            operator_action = action in ("confirmed", "done", "submitted", "hold", "takeover")
+            if operator_action and not cli:
+                user = db.execute("SELECT username,role FROM portal_users WHERE username=? AND disabled=0", (actor,)).fetchone()
+                if user is None or user["role"] not in ("staff", "admin"):
+                    raise PortalError(403, "forbidden")
+                if action == "takeover":
+                    if user["role"] != "admin":
+                        raise PortalError(403, "forbidden")
+                    operator = self._operator_fields(db, order_id, stage)["operator"]
+                    if stage == "processing" and (operator != expected_operator or
+                            (operator and operator.lower() == user["username"].lower())):
+                        raise PortalError(409, "stale_order")
+                if stage == "processing" and action != "takeover":
+                    operator = self._operator_fields(db, order_id, stage)["operator"]
+                    if action == "confirmed" or operator is None or operator.lower() != user["username"].lower():
+                        raise PortalError(409, "stale_order")
+            if action in ("submitted", "hold", "takeover") and cli:
+                raise PortalError(403, "forbidden")
             if action in ("paylink", "paid", "reopen") and row["price"] != amount:
                 raise ValueError("price mismatch")
             if action == "paylink":
@@ -1076,10 +1173,21 @@ class Store:
                     raise ValueError("processing requires verified payment")
                 if db.execute("SELECT 1 FROM fulfillments WHERE order_id=? AND claimed_at IS NULL", (order_id,)).fetchone():
                     raise ValueError("owner must submit the paid order before fulfillment")
+                if stage == "processing" and cli:
+                    return self._admin(row)
                 target, status = "processing", "confirmed"
+            elif action in ("submitted", "hold"):
+                fulfillment = db.execute("SELECT claimed_at FROM fulfillments WHERE order_id=?", (order_id,)).fetchone()
+                if stage != "processing" or not fulfillment or fulfillment[0] is None:
+                    raise ValueError("work state requires a submitted paid membership order in processing")
+            elif action == "takeover":
+                if stage != "processing":
+                    raise ValueError("takeover requires processing")
             elif action == "done":
                 if stage not in ("processing", "done"):
                     raise ValueError("completion requires processing")
+                if stage == "done":
+                    return self._admin(row)
                 target, status = "done", "done"
             elif action == "cancelled":
                 if stage not in ("pending", "cancelled") or row["payment_url"] is not None:
@@ -1217,6 +1325,8 @@ class Store:
                 + selection + " o.created_at>? ORDER BY o.created_at DESC,o.order_id DESC"
                 + (" LIMIT 1000" if user_id is not None else ""), params).fetchall()
             items = []
+            operator_events = self._operator_events(db) if user_id is None else {}
+            target_choices = self._target_choices(db) if user_id is None else {}
             history_count = 0
             for row in rows:
                 item = dict(row)
@@ -1229,6 +1339,10 @@ class Store:
                     del item["email"]
                 item.update(self._payment_fields(db, item["orderId"], staff=user_id is None))
                 item.update(self._fulfillment_fields(db, item["orderId"]))
+                if user_id is None and item["orderId"] in target_choices:
+                    item["accountTarget"] = target_choices[item["orderId"]]
+                if user_id is None and item["stage"] in ("processing", "done"):
+                    item.update(self._operator_fields(db, item["orderId"], item["stage"], events=operator_events))
                 if admin and user_id is None:
                     snapshot = db.execute("SELECT data FROM order_profit_snapshots WHERE order_id=?", (item["orderId"],)).fetchone()
                     if snapshot:
@@ -1322,6 +1436,29 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    @staticmethod
+    def buyer_view(value):
+        # Keep provider routing and fee snapshots internal; totals and URLs stay intact.
+        if isinstance(value, list):
+            return [Handler.buyer_view(item) for item in value]
+        if isinstance(value, dict):
+            result = {key: Handler.buyer_view(item) for key, item in value.items()}
+            if isinstance(result.get("fulfillment"), dict):
+                result["fulfillment"].pop("fee", None)
+            for key in ("paymentMode", "checkoutMode"):
+                if result.get(key) == "zpay":
+                    result[key] = "alipay"
+            return result
+        return value
+
+    def send_buyer_json(self, code, value):
+        return self.send_json(code, self.buyer_view(value))
+
+    @staticmethod
+    def session_checkout_mode(store, user):
+        return ("alipay" if store.checkout_mode == "zpay" and
+                (not user or user["role"] not in ("staff", "admin")) else store.checkout_mode)
+
     def redirect_cashier(self, url):
         self.send_response(303)
         self.send_header("Location", url)
@@ -1346,7 +1483,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.payment_notify("zpay")
         if self.path == "/api/catalog":
             try:
-                return self.send_json(200, self.server.store.catalog(self.headers.get("X-FrameAI-Offers") == "1"))
+                store = self.server.store
+                result = store.catalog(self.headers.get("X-FrameAI-Offers") == "1")
+                user = store.user(self.portal_token()) if self.headers.get("X-FrameAI-Admin") == "1" else None
+                if not user or user["role"] != "admin":
+                    for item in result["items"]:
+                        if "offer" in item:
+                            item["offer"].pop("fee", None)
+                return self.send_json(200, result)
             except sqlite3.Error:
                 return self.send_json(503, {"error": "temporarily_unavailable"})
         if self.path != "/healthz":
@@ -1420,7 +1564,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                                    parse_constant=lambda _: (_ for _ in ()).throw(InvalidBooking()))
                 return self.portal(value)
             if self.path == "/api/order-status":
-                return self.send_json(200, self.server.store.progress(validate_progress(raw)))
+                return self.send_buyer_json(200, self.server.store.progress(validate_progress(raw)))
             result, created = self.server.store.create(validate(raw))
             self.send_json(201 if created else 200, result)
         except OrderNotFound:
@@ -1481,7 +1625,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             user = store.user(new_token)
             consultation = store.consultation(user["user_id"])
             del user["user_id"]
-            return self.send_json(200, {"user": user, "contact": store.contact(), "consultation": consultation, "checkoutMode": store.checkout_mode}, new_token)
+            return self.send_json(200, {"user": user, "contact": store.contact(), "consultation": consultation, "checkoutMode": self.session_checkout_mode(store, user)}, new_token)
         if route in ("session", "logout"):
             fields(value, ())
             if route == "logout":
@@ -1490,7 +1634,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             consultation = store.consultation(user["user_id"]) if user else None
             if user:
                 del user["user_id"]
-            return self.send_json(200, {"user": user, "contact": store.contact(), "consultation": consultation, "checkoutMode": store.checkout_mode}, "" if route == "logout" else None)
+            return self.send_json(200, {"user": user, "contact": store.contact(), "consultation": consultation, "checkoutMode": self.session_checkout_mode(store, user)}, "" if route == "logout" else None)
         if user is None:
             raise PortalError(401, "authentication_required")
         if route in ("queue", "manage", "invite", "price", "offer", "contact", "resolve"):
@@ -1500,13 +1644,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 raise PortalError(403, "forbidden")
         if route == "claim":
             fields(value, ("orderId", "cdk"))
-            return self.send_json(200, store.claim(user["user_id"], value["orderId"], value["cdk"]))
+            return self.send_buyer_json(200, store.claim(user["user_id"], value["orderId"], value["cdk"]))
         if route == "payment-code":
             fields(value, ("orderId",))
             self.server.rate_limit("payment-code:" + str(user["user_id"]), 4, 60)
             ips = self.headers.get_all("X-FrameAI-Client-IP", [])
             result = store.retry_code(value["orderId"], user["user_id"], ips[0] if len(ips) == 1 else None)
-            return self.send_json(200, result)
+            return self.send_buyer_json(200, result)
         if route == "purchase":
             fields(value, ("requestId", "service", "expectedPrice", "consent"), ("selection", "contactEmail"))
             selection = checked_selection(value.pop("selection")) if "selection" in value else None
@@ -1528,10 +1672,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             ips = self.headers.get_all("X-FrameAI-Client-IP", [])
             result, created = store.create(purchase, user["user_id"], client_ip=ips[0] if len(ips) == 1 else None,
                                            contact_email=contact_email)
-            return self.send_json(201 if created else 200, result)
+            return self.send_buyer_json(201 if created else 200, result)
         if route == "orders":
             fields(value, ())
-            return self.send_json(200, {"items": store.portal_orders(user["user_id"])})
+            return self.send_buyer_json(200, {"items": store.portal_orders(user["user_id"])})
         if route == "consult":
             fields(value, ("service",))
             return self.send_json(200, store.consult(user["user_id"], value["service"]))
@@ -1541,8 +1685,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send_json(200, {"ok": True})
         if route == "status":
             fields(value, ("orderId", "action"))
-            progress = validate_progress(json.dumps(dict(value, email=user["email"])).encode("utf-8"))
-            return self.send_json(200, store.progress(progress, user["user_id"]))
+            progress = validate_progress(json.dumps(dict(value, email=user["email"])).encode("utf-8"), portal=True)
+            return self.send_buyer_json(200, store.progress(progress, user["user_id"]))
         if route == "queue":
             fields(value, ())
             return self.send_json(200, {"items": store.portal_orders(admin=user["role"] == "admin"), "contact": store.contact(), "consultations": store.consultations()})
@@ -1568,13 +1712,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
             fields(value, ("wechat", "email"))
             store.set_contact(value["wechat"], value["email"], user["username"])
         elif route == "manage":
-            fields(value, ("orderId", "action"), ("amount", "value"))
+            fields(value, ("orderId", "action"), ("amount", "value", "expectedOperator"))
             action = value["action"]
-            if not isinstance(action, str) or action not in ("quote", "paylink", "paid", "reopen", "confirmed", "done", "cancelled", "resolve", "recheck"):
+            if not isinstance(action, str) or action not in ("quote", "paylink", "paid", "reopen", "confirmed", "done", "submitted", "hold", "takeover", "cancelled", "resolve", "recheck"):
                 raise PortalError(400, "invalid_action")
             if not isinstance(value["orderId"], str):
                 raise PortalError(400, "invalid_request")
             allowed = {"orderId", "action"} | ({"amount", "value"} if action == "paylink" else {"amount"} if action in ("quote", "paid", "reopen") else set())
+            if action == "takeover":
+                allowed.add("expectedOperator")
+                if value.get("expectedOperator") is not None and not isinstance(value["expectedOperator"], str):
+                    raise PortalError(400, "invalid_request")
             if set(value) != allowed:
                 raise PortalError(400, "invalid_fields")
             if action == "recheck":
@@ -1583,7 +1731,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if action == "quote":
                     store.quote(value["orderId"], value["amount"], user["username"])
                 else:
-                    store.mutate(value["orderId"], action, value.get("amount"), value.get("value"), user["username"])
+                    store.mutate(value["orderId"], action, value.get("amount"), value.get("value"), user["username"],
+                                 expected_operator=value.get("expectedOperator"))
             except sqlite3.IntegrityError:
                 raise PortalError(409, "request_conflict") from None
         return self.send_json(200, {"ok": True})
@@ -1669,7 +1818,7 @@ def main(argv=None):
         require_root()
     elif args.command != "serve":
         require_admin()
-    cli_actor = "cli:" + str(os.geteuid()) if os.name == "posix" else "cli"
+    cli_actor = "cli:" + str(os.geteuid()) if os.name == "posix" else "cli:windows"
     gateway = None
     if args.command == "serve" and os.environ.get("FRAMEAI_ZPAY_CONFIG"):
         if os.environ.get("FRAMEAI_ALIPAY_CONFIG"):
@@ -1733,7 +1882,7 @@ def main(argv=None):
     elif args.command in ("paylink", "paid", "reopen"):
         result = store.mutate(args.order_id, args.command, args.amount, getattr(args, "url", None), actor=cli_actor)
     else:
-        result = store.mutate(args.order_id, args.status, actor=cli_actor)
+        result = store.mutate(args.order_id, args.status, actor=cli_actor, _cli=True)
     print(json.dumps(result, ensure_ascii=False))
 
 

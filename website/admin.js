@@ -43,10 +43,7 @@ const regions = new Map([
 const hasRegionalPrices = (item) => item.id.startsWith("chatgpt-");
 const purposes = { open: "开通", upgrade: "升级", renew: "续费" };
 const automatic = (o) => ["alipay", "zpay"].includes(o.paymentMode);
-const provider = (o) => (o.paymentMode === "zpay" ? "ZPAY 支付宝" : "支付宝");
-const balanceNotice = "ZPAY 商户手续费余额不足，请在 ZPAY 后台补足余额，再让顾客在原单重新获取付款码，无需重下单。";
-const breakdown = (price, fee) =>
-  `${price - fee} + ${fee} = ${price} 元（含服务费）`;
+const balanceNotice = "收款账户可用余额不足，请管理员补足余额，再让顾客在原单重新获取付款码，无需重下单。";
 const regionLabel = (region) =>
   region === "default" ? "默认地区" : `${regions.get(region)}（${region}）`;
 const validFulfillment = (f, total) =>
@@ -68,6 +65,9 @@ const validFulfillment = (f, total) =>
     (f.claimState !== "claimed" || f.claimedAt !== null));
 const needsRecharge = (o) => o.stage === "paid";
 const guidance = (o) => ["registration-help", "install", "setup"].includes(o.service);
+const workLabels = { claimed: "已接单", submitted: "已提交渠道", hold: "异常待核实", done: "已交付" };
+const deliveryActions = new Set(["confirmed", "submitted", "hold", "takeover", "done"]);
+const canWork = (o, user) => o.stage === "processing" && !!o.operator && o.operator === user.username;
 const stageLabel = (o) =>
   needsRecharge(o)
     ? o.fulfillment
@@ -77,7 +77,9 @@ const stageLabel = (o) =>
           ? "已收款 · 待同步办理状态"
           : "已收款·待客户提交"
       : guidance(o) ? "已收款 · 待指导" : "已收款 · 待充值"
-    : stages[o.stage];
+    : o.stage === "processing" && ["submitted", "hold"].includes(o.workState)
+      ? workLabels[o.workState]
+      : stages[o.stage];
 const paymentPattern = /^https:\/\/qr\.alipay\.com\/[A-Za-z0-9_-]{6,160}$/;
 const errors = {
   unauthorized: "会话已过期，请重新登录。",
@@ -86,6 +88,7 @@ const errors = {
   invalid_login: "用户名或密码不正确。",
   username_taken: "此用户名已被使用，请换一个。",
   invalid_transition: "订单状态不允许此操作，请刷新后核对。",
+  stale_order: "经办人或进度已变化，请核对最新状态。",
   invalid_invite: "邀请码无效或已过期。",
   rate_limited: "操作频繁，请稍后重试。",
   conflict: "订单状态已变化，请刷新后核对。",
@@ -343,32 +346,67 @@ export function mountAdmin(root, options = {}) {
       renderIdentity();
       return;
     }
-    root.innerHTML = `<section class="intro"><div><h1>订单工作台</h1><p class="muted">核对收款，及时人工充值与交付。</p></div><div class="tools"><button id="notifications">开启系统提醒</button><button id="refresh">刷新订单</button></div></section><div id="message" class="notice" role="status" hidden></div><div id="alerts" class="notice" role="status" hidden></div><p class="note" id="poll-note">请保留此页面。每 15 秒检查新订单、客服请求与付款上报；页面关闭后不会通知。</p><div class="workspace"><section class="panel"><div class="filters"><input id="search" type="search" aria-label="搜索订单" placeholder="搜索订单号、商品或邮箱"><select id="filter" aria-label="订单筛选"><option value="todo">全部待办</option><option value="reported">付款待核对</option><option value="support">客服请求</option><option value="pending">待确认</option><option value="paid">已收款 · 待办理</option><option value="processing">办理中</option><option value="all">全部历史</option></select></div><div class="table-wrap"><table><thead><tr><th>订单 / 商品</th><th>进度</th><th>创建时间</th><th>金额</th></tr></thead><tbody id="orders"></tbody></table></div><p id="empty" class="empty" hidden>这里暂时没有订单。</p><p id="count" class="count"></p></section><aside id="detail" class="panel detail" aria-label="订单详情"><p class="empty">选择一笔订单查看详情</p></aside></div><details id="settings" class="panel settings" hidden><summary>管理设置</summary><div class="settings-grid"><form id="price-form"><h3>未来订单价格</h3><label>商品<select name="service"></select></label><label>含费总价（元）<input name="price" type="number" min="1" step="1" placeholder="留空恢复询价"></label><p id="current-price" class="note"></p><button type="submit">保存价格</button></form><form id="contact-form"><h3>全局人工联系方式</h3><label>客服微信<input name="wechat" maxlength="64" autocomplete="off"></label><label>客服邮箱<input name="email" type="email" maxlength="254"></label><p class="note">允许留空。客户可在订单页查看。</p><button type="submit">保存联系方式</button></form><form id="invite-form"><h3>邀请客服</h3><p class="note">生成后通过可信渠道私下交给同事。请勿公开邀请码。</p><button type="submit">生成客服邀请码</button><output id="invite-result"></output></form></div></details><dialog class="confirmation" aria-labelledby="confirm-title"><h2 id="confirm-title">确认操作</h2><p id="confirm-copy"></p><div class="tools"><button id="confirm-cancel">返回检查</button><button id="confirm-yes" class="primary">确认执行</button></div></dialog>`;
+    root.innerHTML = `<section class="intro"><div><h1>订单工作台</h1><p class="muted">核对收款，及时人工充值与交付。</p></div><div class="tools"><button id="notifications">开启系统提醒</button><button id="refresh">刷新订单</button></div></section><div id="message" class="notice" role="status" hidden></div><div id="alerts" class="notice" role="status" hidden></div><p class="note" id="poll-note">请保留此页面。每 15 秒检查新订单、客服请求与付款上报；页面关闭后不会通知。</p><div class="workspace"><section class="panel"><div class="filters"><input id="search" type="search" aria-label="搜索订单" placeholder="搜索订单号、商品或邮箱"><select id="filter" aria-label="订单筛选"><option value="todo">全部待办</option><option value="reported">付款待核对</option><option value="support">客服请求</option><option value="pending">待确认</option><option value="paid">已收款 · 待办理</option><option value="processing">办理中</option><option value="all">全部历史</option></select></div><div class="table-wrap"><table><thead><tr><th>订单 / 商品</th><th>进度</th><th>创建时间</th><th>金额</th></tr></thead><tbody id="orders"></tbody></table></div><p id="empty" class="empty" hidden>这里暂时没有订单。</p><p id="count" class="count"></p></section><aside id="detail" class="panel detail" aria-label="订单详情"><p class="empty">选择一笔订单查看详情</p></aside></div><details id="settings" class="panel settings" hidden><summary>管理设置</summary><div class="settings-grid"><form id="price-form"><h3>未来订单价格</h3><label>商品<select name="service"></select></label><label>售价（元）<input name="price" type="number" min="1" step="1" placeholder="留空恢复询价"></label><p id="current-price" class="note"></p><button type="submit">保存价格</button></form><form id="contact-form"><h3>全局人工联系方式</h3><label>客服微信<input name="wechat" maxlength="64" autocomplete="off"></label><label>客服邮箱<input name="email" type="email" maxlength="254"></label><p class="note">允许留空。客户可在订单页查看。</p><button type="submit">保存联系方式</button></form><form id="invite-form"><h3>邀请客服</h3><p class="note">生成后通过可信渠道私下交给同事。请勿公开邀请码。</p><button type="submit">生成客服邀请码</button><output id="invite-result"></output></form></div></details><dialog class="confirmation" aria-labelledby="confirm-title"><h2 id="confirm-title">确认操作</h2><p id="confirm-copy"></p><div class="tools"><button id="confirm-cancel">返回检查</button><button id="confirm-yes" class="primary">确认执行</button></div></dialog>`;
     q(".intro .muted").textContent = ["alipay", "zpay"].includes(
       data.checkoutMode,
     )
-      ? (data.checkoutMode === "zpay" ? "ZPAY 支付宝" : "支付宝") +
-        "自动收款 · 新会员订单核账后自动进入人工办理队列"
+      ? "支付宝自动收款 · 新会员订单核账后自动进入人工办理队列"
       : "网站收款方式 · 人工发送收款链接与核销";
     const consultations = el("section", undefined, "panel consultations");
     consultations.innerHTML =
       '<h2>售前回访</h2><p class="note">仅记录咨询意向；请通过邮箱人工联系，不涉及订单付款。</p><div id="consultations"></div>';
     q(".workspace").before(consultations);
-    const recharge = el(
-      "button",
-      "已收款 · 待办理 0 笔",
-      "notice recharge-todo",
-    );
-    recharge.id = "recharge-todo";
-    recharge.type = "button";
-    q(".workspace").before(recharge);
-    recharge.addEventListener("click", () => {
-      filter = "paid";
-      search = "";
-      q("#filter").value = filter;
-      q("#search").value = "";
-      renderList();
+    const queuePanel = el("section", undefined, "panel recharge-queue");
+    queuePanel.setAttribute("aria-labelledby", "queue-title");
+    queuePanel.innerHTML = '<div class="queue-heading"><div><h2 id="queue-title">收款与充值</h2><p class="note">核对到账后接单，交付后确认完成。</p></div><button id="queue-demo-toggle" type="button" aria-expanded="false" aria-controls="queue-demo">演练一单</button></div><div class="queue-filters" role="group" aria-label="收款与充值快捷筛选"><button type="button" data-queue="reported"><span>查账</span><strong data-queue-count="reported">0 笔</strong><small>付款上报 / 支付待查</small></button><button type="button" id="recharge-todo" data-queue="paid"><span>已收款 · 待办理</span><strong data-queue-count="paid">0 笔</strong><small>核对商品后领取办理</small></button><button type="button" data-queue="processing"><span>办理中</span><strong data-queue-count="processing">0 笔</strong><small>含渠道待确认和异常</small></button><button type="button" data-queue="done"><span>已完成</span><strong data-queue-count="done">0 笔</strong><small>交付已确认</small></button></div><p id="queue-hint" class="note queue-hint" role="status"></p><section id="queue-demo" class="queue-demo" aria-label="本地模拟订单演练" hidden><div class="queue-demo-heading"><strong>模拟订单 DEMO-001</strong><span class="badge">仅本地演练</span></div><p class="note">完全虚构的示例，不读取客户订单，不发起支付、充值或保存请求。</p><ol class="queue-demo-steps"><li>模拟到账</li><li>接单</li><li>已提交渠道</li><li>确认到账 / 交付</li></ol><p id="queue-demo-status" role="status" aria-live="polite"></p><div class="tools"><button id="queue-demo-next" class="primary" type="button">模拟到账</button><button id="queue-demo-reset" type="button">重置</button></div></section>';
+    consultations.before(queuePanel);
+    const completeOption = el("option", "已完成");
+    completeOption.value = "done";
+    q('#filter option[value="all"]').before(completeOption);
+    q('#filter option[value="reported"]').textContent = "查账 / 付款待核对";
+    for (const button of queuePanel.querySelectorAll("[data-queue]")) {
+      button.addEventListener("click", () => {
+        filter = button.dataset.queue;
+        search = "";
+        q("#filter").value = filter;
+        q("#search").value = "";
+        renderList();
+      });
+    }
+    let demoStep = 0;
+    const demoLabels = ["模拟到账", "开始人工办理", "记录渠道已提交", "确认已实际交付"];
+    const demoMessages = [
+      "模拟订单 · ChatGPT Plus · 续费 1 个月。真实订单由系统查账并自动核销。",
+      "模拟款项已核销。这笔订单已进入「已收款 · 待办理」，请接单。",
+      "已由你接单。核对办理规格，在授权渠道提交一次后，记录进度。",
+      "渠道已受理。请等实际权益到账后再确认。若结果不明，在原单标记异常，避免重复充值。",
+      "演练已完成。客户可以在「我的订单」查看交付结果。",
+    ];
+    const renderDemo = () => {
+      q("#queue-demo-status").textContent = demoMessages[demoStep];
+      const next = q("#queue-demo-next");
+      next.textContent = demoLabels[demoStep] || "演练已完成";
+      next.disabled = demoStep === demoLabels.length;
+      for (const [index, step] of [...q(".queue-demo-steps").children].entries()) {
+        step.classList.toggle("complete", index < demoStep);
+        if (index === demoStep) step.setAttribute("aria-current", "step");
+        else step.removeAttribute("aria-current");
+      }
+    };
+    q("#queue-demo-toggle").addEventListener("click", () => {
+      const open = q("#queue-demo").hidden;
+      q("#queue-demo").hidden = !open;
+      q("#queue-demo-toggle").setAttribute("aria-expanded", String(open));
     });
+    q("#queue-demo-next").addEventListener("click", () => {
+      demoStep = Math.min(demoStep + 1, demoLabels.length);
+      renderDemo();
+    });
+    q("#queue-demo-reset").addEventListener("click", () => {
+      demoStep = 0;
+      renderDemo();
+    });
+    renderDemo();
     renderIdentity();
     q("#filter").value = filter;
     q("#search").value = search;
@@ -482,6 +520,15 @@ export function mountAdmin(root, options = {}) {
           ? "支付服务已确认收款，订单已核销。"
           : "暂时没有查到成功支付记录。请勿重复收款。";
       }
+      if (endpoint === "manage" && deliveryActions.has(body.action)) {
+        success = {
+          confirmed: "已接单。请核对经办人和商品后办理。",
+          takeover: "已接管。先和原经办人核对进度，避免重复办理。",
+          submitted: "已记录提交，请核对原渠道结果。",
+          hold: "本单已标记异常，保留经办人和原单。",
+          done: "已确认交付，客户订单已同步。",
+        }[body.action];
+      }
       if (["price", "offer"].includes(endpoint)) {
         if (pricing && body.action !== "savePricing") await loadPricing();
         else await loadCatalog(body.action === "savePricing" ? result.revision : undefined);
@@ -491,25 +538,31 @@ export function mountAdmin(root, options = {}) {
         renderContact();
       }
       if (endpoint === "manage") dirty = false;
-      await refresh(endpoint === "manage");
+      if ((await refresh(endpoint === "manage")) === false && endpoint === "manage") {
+        message("操作已保存，进度刷新失败。请先刷新订单，不要重复办理。", true);
+        return;
+      }
       message(success);
     } catch (e) {
-      message(e.message, true);
+      const updatingWork = endpoint === "manage" && deliveryActions.has(body.action);
+      if (updatingWork && !dead && user) await refresh(true);
+      message(e.message + (updatingWork && user ? " 请核实经办人与当前状态，勿重复提交充值。" : ""), true);
     } finally {
       busy = false;
-      for (const b of root.querySelectorAll("button")) b.disabled = false;
+      for (const b of root.querySelectorAll("button"))
+        b.disabled = b.id === "queue-demo-next" && q(".queue-demo-steps .complete:last-child") !== null;
       for (const input of root.querySelectorAll("#pricing-panel input, #pricing-panel select")) input.disabled = false;
     }
   }
   async function refresh(force = false) {
-    if (dead || refreshing || !user || !["staff", "admin"].includes(user.role))
+    if (dead || (!force && refreshing) || !user || !["staff", "admin"].includes(user.role))
       return;
     refreshing = true;
     const version = generation,
       token = ++refreshToken;
     try {
       const data = await api("queue");
-      if (dead || version !== generation) return;
+      if (dead || version !== generation || token !== refreshToken) return;
       if (
         !Array.isArray(data.items) ||
         !data.items.every(
@@ -523,6 +576,8 @@ export function mountAdmin(root, options = {}) {
             typeof o.email === "string" &&
             Number.isFinite(o.createdAt) &&
             typeof o.supportRequested === "boolean" &&
+            (o.operator == null || typeof o.operator === "string") &&
+            (o.workState === undefined || Object.hasOwn(workLabels, o.workState)) &&
             validFulfillment(o.fulfillment, o.price),
         )
       )
@@ -545,6 +600,8 @@ export function mountAdmin(root, options = {}) {
           }
         }
         if (o.supportRequested) keys.push(o.orderId + ":support");
+        if (o.accountTarget === "same" && ["paid", "processing"].includes(o.stage))
+          keys.push(o.orderId + ":target");
         if (o.stage === "reported") keys.push(o.orderId + ":reported");
         for (const key of keys) {
           if (
@@ -582,6 +639,7 @@ export function mountAdmin(root, options = {}) {
           events.some((key) => key.endsWith(":paid")),
         );
       baseline = true;
+      const previous = items.find((o) => o.orderId === selected);
       items = data.items;
       renderList();
       const order = items.find((o) => o.orderId === selected);
@@ -593,7 +651,8 @@ export function mountAdmin(root, options = {}) {
         );
       } else if (
         order &&
-        (force ||
+        (force || previous?.operator !== order.operator || previous?.workState !== order.workState ||
+          previous?.accountTarget !== order.accountTarget ||
           (!dirty &&
             !q("#detail").contains(doc.activeElement) &&
             !q("dialog").open))
@@ -604,7 +663,8 @@ export function mountAdmin(root, options = {}) {
         new Date().toLocaleTimeString("zh-CN") +
         "。关闭页面后不会通知。";
     } catch (e) {
-      if (!dead) message(e.message, true);
+      if (!dead && token === refreshToken) message(e.message, true);
+      return false;
     } finally {
       if (token === refreshToken) refreshing = false;
     }
@@ -616,7 +676,7 @@ export function mountAdmin(root, options = {}) {
     q("#alerts").textContent =
       "有 " +
       notices +
-      " 项新动态（新单 / 客服请求 / 付款上报 / 已收款或待人工办理 / 售前咨询），请查看工作台。点此清除提醒。";
+      " 项新动态（新单 / 客服请求 / 付款上报 / 已收款或待人工办理 / 账号核对 / 售前咨询），请查看工作台。点此清除提醒。";
     if (win.Notification?.permission === "granted") {
       try {
         new win.Notification(
@@ -650,19 +710,24 @@ export function mountAdmin(root, options = {}) {
     }
   }
   function renderList() {
-    q("#recharge-todo").textContent =
-      "已收款 · 待办理 " +
-      items.filter(needsRecharge).length +
-      " 笔" +
-      (items.some((o) => needsRecharge(o) && o.fulfillment)
-        ? "（可开始办理 " +
-          items.filter(
-            (o) =>
-              needsRecharge(o) &&
-              (!o.fulfillment || o.fulfillment.claimState === "claimed"),
-          ).length +
-          " 笔）"
-        : " → 优先办理");
+    const matchesQueue = (o, value) => value === "reported"
+      ? o.paymentState === "review" || o.stage === "reported"
+      : o.stage === value;
+    for (const button of root.querySelectorAll("[data-queue]")) {
+      const value = button.dataset.queue;
+      button.querySelector("[data-queue-count]").textContent = items.filter((o) => matchesQueue(o, value)).length + " 笔";
+      button.setAttribute("aria-pressed", String(filter === value));
+    }
+    const hints = {
+      reported: "暂无待查账订单。遇到顾客已扣款时，请先核对原单与商户账单。",
+      paid: "暂无已收款待办。收款核实后，订单会出现在这里。",
+      processing: "暂无办理中订单。从已收款待办选择订单，核对商品后开始办理。",
+      done: "暂无已完成订单。确认实际到账与交付后，再将订单标记完成。",
+    };
+    const queueCount = items.filter((o) => matchesQueue(o, filter)).length;
+    q("#queue-hint").textContent = hints[filter]
+      ? queueCount ? "已选「" + ({ reported: "查账", paid: "已收款 · 待办理", processing: "办理中", done: "已完成" })[filter] + "」，在下方选择订单继续处理。" : hints[filter]
+      : "选择队列查看订单，首次使用可点「演练一单」。";
     const needle = search.trim().toLowerCase();
     const visible = items.filter(
       (o) =>
@@ -671,8 +736,8 @@ export function mountAdmin(root, options = {}) {
             ? !terminal(o) || o.supportRequested
             : filter === "support"
               ? o.supportRequested
-              : o.stage === filter)) &&
-        [o.orderId, products.get(o.service), o.email]
+              : matchesQueue(o, filter))) &&
+        [o.orderId, products.get(o.service), o.email, o.operator]
           .join(" ")
           .toLowerCase()
           .includes(needle),
@@ -694,7 +759,7 @@ export function mountAdmin(root, options = {}) {
       button.type = "button";
       button.setAttribute("aria-label", "查看订单 " + o.orderId);
       main.append(button, el("small", o.orderId.slice(0, 8) + " · " + o.email));
-      button.addEventListener("click", () => {
+      row.addEventListener("click", () => {
         if (dirty) {
           message("请先完成当前编辑，或点击「放弃编辑并更新」后再切换订单。");
           return;
@@ -703,6 +768,9 @@ export function mountAdmin(root, options = {}) {
         dirty = false;
         renderDetail(o);
         renderList();
+        q("#detail").scrollTop = 0;
+        if (win.matchMedia?.("(max-width: 780px)").matches)
+          q("#detail").scrollIntoView?.({ block: "start" });
       });
       const status = el("td");
       status.append(
@@ -723,6 +791,12 @@ export function mountAdmin(root, options = {}) {
         status.append(el("div", "支付待查账", "support"));
       if (o.supportRequested)
         status.append(el("div", "请求人工客服", "support"));
+      if (o.stage === "processing")
+        status.append(el("small", o.operator ? "经办 · " + o.operator : "待管理员接管"));
+      if (o.fulfillment && ["paid", "processing"].includes(o.stage) &&
+          !["hold", "submitted"].includes(o.workState))
+        status.append(el("small", o.accountTarget === "same" ? "顾客已确认账号"
+          : o.accountTarget === "contact" ? "其他账号 · 需联系" : "请核对账号"));
       row.append(
         main,
         status,
@@ -740,6 +814,9 @@ export function mountAdmin(root, options = {}) {
       list.append(row);
     }
     q("#empty").hidden = visible.length > 0;
+    q("#empty").textContent = needle
+      ? "未找到匹配订单。请更换关键词，或点击上方队列清除搜索。"
+      : hints[filter] || "暂无待办订单。可刷新订单，或点击「演练一单」熟悉流程。";
     q("#count").textContent =
       "显示 " +
       visible.length +
@@ -750,6 +827,7 @@ export function mountAdmin(root, options = {}) {
   function renderConsultations(consultations) {
     const area = q("#consultations");
     area.replaceChildren();
+    area.closest(".consultations").hidden = !consultations.length;
     if (!consultations.length) {
       area.append(el("p", "暂无待回访咨询。", "note"));
       return;
@@ -779,18 +857,123 @@ export function mountAdmin(root, options = {}) {
       area.append(row);
     }
   }
+  function workPanel(o, actions) {
+    const panel = el("section", undefined, "work-panel");
+    panel.setAttribute("aria-label", "收款与交付进度");
+    const processing = o.stage === "processing";
+    const own = canWork(o, user);
+    const paid = ["paid", "processing", "done"].includes(o.stage);
+    const membership = !!o.fulfillment;
+    const requiresClaim = membership && o.fulfillment.claimState !== "claimed";
+    const title = guidance(o) ? "指导" : "充值";
+    const receipt = automatic(o) ? "支付宝自动核销" : "人工收款核销";
+    const header = el("div", undefined, "work-heading");
+    header.append(el("strong", title + "与交付"), el("span", receipt, "work-channel"));
+    const strip = el("ol", undefined, "work-steps");
+    const step = o.stage === "done" ? 3 : processing ? 2 : paid ? 1 : 0;
+    ["核销收款", "接单", title + "办理", "已交付"].forEach((text, i) => {
+      const li = el("li", text, i < step || step === 3 ? "finished" : "");
+      if (i === step) li.setAttribute("aria-current", "step");
+      strip.append(li);
+    });
+    const message = el("p", undefined, "work-next");
+    panel.append(header);
+    if (!["legacy_done", "cancelled"].includes(o.stage)) panel.append(strip);
+    panel.append(message);
+    if (terminal(o)) {
+      message.textContent = o.stage === "done" ? "交付已确认，客户可在原订单查看结果。" : stageLabel(o);
+    } else if (!paid) {
+      message.textContent = automatic(o)
+        ? "还未核实到账。查单只查询原交易，核销后才可接单。"
+        : "先核对实际收款，再接单办理。";
+    } else if (!processing) {
+      message.textContent = requiresClaim
+        ? (o.fulfillment.autoSubmit ? "已收款，等待同步办理状态。" : "已收款，等待客户在原订单提交办理。")
+        : "款项已核销。接单后由你负责" + title + "和确认交付。";
+    } else if (!own) {
+      message.textContent = o.operator
+        ? o.operator + " 正在经办，请勿重复办理。"
+        : "未找到原经办人。请管理员先核对进度，再接管。";
+    } else {
+      message.textContent = o.workState === "hold"
+        ? "异常待核实。请查原渠道记录，核对结果前不要再次提交或确认交付。"
+        : o.workState === "submitted"
+          ? "已记录渠道提交。请查原单，确认会员权益实际到账后再交付。"
+          : membership
+            ? "你已接单。核对客户授权、套餐与地区，在有权限的渠道办理，再记录提交结果。"
+            : "你已接单。实际完成" + title + "后，请确认交付。";
+      if (membership && o.workState === "claimed") {
+        const f = o.fulfillment;
+        const summary = [products.get(o.service), regionLabel(f.region), purposes[f.purpose]].join(" · ");
+        const prep = el("div", undefined, "channel-brief");
+        const copy = el("button", "复制办理规格");
+        copy.id = "copy-spec";
+        copy.type = "button";
+        copy.addEventListener("click", async () => {
+          try {
+            await win.navigator.clipboard.writeText(summary);
+            copy.textContent = "已复制规格";
+          } catch {
+            copy.textContent = "请手动复制规格";
+          }
+        });
+        prep.append(el("strong", summary), copy);
+        if (o.service.startsWith("chatgpt-")) {
+          const help = el("a", "ZovoCard 权限说明 ↗");
+          help.href = "https://help.zovocard.com/zhcn/help/zc-reseller-illustrated/";
+          help.target = "_blank";
+          help.rel = "noopener noreferrer";
+          prep.append(help, el("small", "未接入直充 API。ZovoCard 不支持中国大陆地区用户使用。"));
+        }
+        panel.append(prep);
+      }
+    }
+    if (membership && paid && !terminal(o) && !requiresClaim) {
+      const info = el("div", undefined, "work-target");
+      const same = o.accountTarget === "same";
+      info.append(el("strong", same ? "顾客已选下单邮箱对应的账号"
+        : o.accountTarget === "contact" ? "其他账号 · 请先联系顾客" : "待核对 · 请先联系顾客"),
+        el("span", (same ? "办理账号　" : "联系邮箱　") + o.email));
+      if (!same && own && o.workState === "claimed") {
+        const contact = el("button", "复制核对话术");
+        contact.type = "button";
+        contact.id = "copy-contact";
+        contact.addEventListener("click", async () => {
+          const template = "您好，您购买的 " + products.get(o.service) +
+            " 已收款。请在 FrameAI「我的订单」核对办理账号。如需使用其他账号，请回复确认。需要登录或授权时请本人操作，请勿发送密码、验证码或登录信息。";
+          try {
+            await win.navigator.clipboard.writeText(template);
+            contact.textContent = "已复制话术";
+          } catch {
+            contact.textContent = "复制失败，请重试";
+          }
+        });
+        info.append(contact);
+      }
+      panel.insertBefore(info, message);
+    }
+    if (processing || o.stage === "done") {
+      panel.append(el("small", "经办人 · " + (o.operator || "未记录") + "　" + (workLabels[o.workState] || stageLabel(o))));
+    }
+    panel.append(actions);
+    return panel;
+  }
   function renderDetail(o) {
     const detail = q("#detail");
+    const keepOpen = detail.dataset.id === o.orderId && detail.querySelector(".work-more")?.open;
+    detail.dataset.id = o.orderId;
     detail.innerHTML =
       '<h2></h2><p class="order-id"></p><dl></dl><p class="note">所有收款和交付均需人工核实；不接收客户密码或第三方登录资料。</p><button id="discard" type="button">放弃编辑并更新</button><div class="actions"></div>';
-    detail.querySelector("h2").textContent = products.get(o.service);
+    const heading = detail.querySelector("h2");
+    heading.textContent = products.get(o.service);
+    heading.append(el("span", money(o.price), "detail-price"));
     detail.querySelector(".order-id").textContent = o.orderId;
     if (guidance(o) && needsRecharge(o))
       detail.querySelector(".note").textContent = "收款已核实。请通过下单邮箱联系客户安排指导。由客户本人操作，切勿索取密码、验证码或会话。";
     else if (automatic(o))
-      detail.querySelector(".note").textContent = needsRecharge(o)
-        ? "已自动核销收款，请优先人工充值。完成后核对实际交付，不会自动调用第三方充值服务。"
-        : "本单自动收款，不能人工发链接或核销。收款异常请按商户账单查账，交付由客服人工完成。";
+      detail.querySelector(".note").textContent = ["paid", "processing", "done"].includes(o.stage)
+        ? "已自动核销收款。请勿收集客户密码、会话或验证码。"
+        : "本单自动核销。收款异常请按商户单号查账。";
     const dl = detail.querySelector("dl");
     for (const [key, value] of [
       ["进度", stageLabel(o)],
@@ -813,7 +996,6 @@ export function mountAdmin(root, options = {}) {
       for (const [key, value] of [
         ["用途", purposes[f.purpose]],
         ["地区", regionLabel(f.region)],
-        ["金额构成", o.price === null ? "待报价" : breakdown(o.price, f.fee)],
         ["预计办理", `${f.minutes} 分钟（${f.autoSubmit ? "自核账入队起" : "自客户提交起"}，人工办理估算）`],
       ])
         dl.append(el("dt", key), el("dd", value));
@@ -852,11 +1034,11 @@ export function mountAdmin(root, options = {}) {
         "商品：" + products.get(o.service),
         "用途：" + purposes[f.purpose],
         "地区：" + regionLabel(f.region),
-        "金额：" + (o.price === null ? "待报价" : breakdown(o.price, f.fee)),
+        "金额：" + (o.price === null ? "待报价" : money(o.price)),
         "预计：" + f.minutes + (f.autoSubmit ? " 分钟（自核账入队起）" : " 分钟（自客户提交起）"),
         "进度：" + stageLabel(o),
       ].join("\n");
-      const copy = el("button", "复制办理工单");
+      const copy = el("button", "复制工单摘要");
       copy.type = "button";
       copy.id = "copy-ticket";
       copy.addEventListener("click", async () => {
@@ -874,16 +1056,21 @@ export function mountAdmin(root, options = {}) {
       const current = items.find((x) => x.orderId === selected);
       if (current) renderDetail(current);
     });
+    q("#discard").hidden = true;
     const actions = detail.querySelector(".actions");
     function action(label, actionName, copy) {
       const b = el("button", label);
+      b.dataset.action = actionName;
+      if (["recheck", "confirmed", "submitted", "done"].includes(actionName))
+        b.className = "primary";
       b.type = "button";
       actions.append(b);
       b.addEventListener("click", () =>
         confirm(
           "manage",
-          { orderId: o.orderId, action: actionName },
-          copy + "\n订单：" + o.orderId,
+          { orderId: o.orderId, action: actionName,
+            ...(actionName === "takeover" ? { expectedOperator: o.operator ?? null } : {}) },
+          copy + "\n" + products.get(o.service) + " · " + money(o.price) + "\n订单：" + o.orderId,
         ),
       );
     }
@@ -900,11 +1087,9 @@ export function mountAdmin(root, options = {}) {
         ["pending", "awaiting_payment"].includes(o.stage)
       )
         action(
-          "向" + provider(o) + "查单",
+          "向支付宝查单",
           "recheck",
-          "按原商户单号查询。仅在" +
-            provider(o) +
-            "确认该单已支付且金额相符后核销，不会发起新交易。",
+          "按原商户单号查询。仅在支付宝确认该单已支付且金额相符后核销，不会发起新交易。",
         );
     }
     if (o.supportRequested)
@@ -917,13 +1102,32 @@ export function mountAdmin(root, options = {}) {
       o.stage === "paid" &&
       (!o.fulfillment || o.fulfillment.claimState === "claimed")
     )
-      action("开始人工办理", "confirmed", "确认实际开始办理此订单？");
-    if (o.stage === "processing")
+      action("开始人工办理", "confirmed", "接下此单，由你负责办理和交付？请先确认接单成功，再执行实际操作。");
+    if (o.stage === "processing" && !canWork(o, user) && user.role === "admin")
+      action("接管办理", "takeover", "已与原经办人核对进度且确认停止原操作？接管会转移办理权限，不会撤回已提交的充值。");
+    if (canWork(o, user)) {
+      if (o.fulfillment && o.workState !== "submitted")
+        action("记录渠道已提交", "submitted", "确认已在渠道提交这笔充值？仅记录办理进度，不会发起扣款或重新下单。");
+      if (o.fulfillment && o.workState !== "hold")
+        action("标记异常", "hold", "标记为异常待核实？订单仍由你跟进，客户看到的状态仍为办理中。");
       action(
         "确认已实际交付",
         "done",
-        "请核对实际交付结果。确认已完成本单服务？",
+        o.fulfillment
+          ? "请核对原渠道订单与实际会员权益。确认权益已到账、异常已解决？提交后客户将看到已完成。"
+          : "请核对实际交付结果。确认已完成本单服务？",
       );
+    }
+    detail.insertBefore(workPanel(o, actions), dl);
+    if (o.fulfillment && (["paid", "processing", "done"].includes(o.stage))) {
+      const more = el("details", undefined, "work-more");
+      more.open = !!keepOpen;
+      more.append(el("summary", "订单明细与工单"));
+      for (const child of [...detail.children])
+        if (child !== heading && child.id !== "discard" && !child.matches(".work-panel"))
+          more.append(child);
+      detail.insertBefore(more, q("#discard"));
+    }
     if (o.stage === "pending" && !automatic(o))
       action(
         "取消未发链接订单",
@@ -952,6 +1156,7 @@ export function mountAdmin(root, options = {}) {
       detail.append(f);
       f.addEventListener("input", () => {
         dirty = true;
+        q("#discard").hidden = false;
       });
       f.addEventListener("submit", (e) => {
         e.preventDefault();
@@ -1100,8 +1305,8 @@ export function mountAdmin(root, options = {}) {
     const regional = hasRegionalPrices(item);
     q("#offer-region-settings").replaceChildren();
     q("#offer-help").textContent = regional
-      ? "每个商品单独设置服务费，0 表示不收服务费。默认和地区售价均为含费总价，不会另加费用。已有订单保留原快照。"
-      : "此商品只有一个含费总价。在「未来订单价格」修改总价；此处仅设置已包含的服务费与内部跟进参考。修改服务费不改变总价，已有订单保留原快照。";
+      ? "各地区填写最终售价。内部预留只供管理使用，不会向顾客另收。"
+      : "请在「未来订单价格」修改售价。调整内部预留和跟进时间不会改变售价。";
     if (regional) setupRegionFields(form, item);
     previewOffer();
   }
@@ -1111,14 +1316,13 @@ export function mountAdmin(root, options = {}) {
       (item) => item.id === form.elements.service.value,
     );
     if (!item) return;
-    const fee = Number(form.elements.fee.value);
     q("#offer-preview").textContent =
-      `${hasRegionalPrices(item) ? "默认总价" : "含费总价"}：${item.price === null ? "询价" : breakdown(item.price, fee)}。修改服务费不会改变任何含费总价。`;
+      `${hasRegionalPrices(item) ? "默认总价" : "售价"}：${item.price === null ? "询价" : money(item.price)}。`;
     if (!hasRegionalPrices(item)) return;
     for (const code of regions.keys()) {
       const value = form.elements["region-" + code].value;
       q("#offer-preview-" + code).textContent =
-        value === "" ? "未开放" : breakdown(Number(value), fee);
+        value === "" ? "未开放" : money(Number(value));
     }
   }
   function setupOffer() {
@@ -1126,7 +1330,7 @@ export function mountAdmin(root, options = {}) {
     form.id = "offer-form";
     form.hidden = true;
     form.innerHTML =
-      '<h3>会员办理设置</h3><p id="offer-help" class="note"></p><label>会员商品<select name="service"></select></label><div class="offer-fields"><label>服务费（元）<input name="fee" type="number" min="0" max="9999" step="1" required></label><label>内部跟进参考（分钟）<input name="minutes" type="number" min="1" max="10080" step="1" required></label></div><p id="offer-preview" class="note" aria-live="polite"></p><div id="offer-region-settings"></div><button type="submit">保存办理设置</button>';
+      '<h3>会员办理设置</h3><p id="offer-help" class="note"></p><label>会员商品<select name="service"></select></label><div class="offer-fields"><label>内部预留（元）<input name="fee" type="number" min="0" max="9999" step="1" required></label><label>内部跟进参考（分钟）<input name="minutes" type="number" min="1" max="10080" step="1" required></label></div><p id="offer-preview" class="note" aria-live="polite"></p><div id="offer-region-settings"></div><button type="submit">保存办理设置</button>';
     q(".settings-grid").append(form);
     form.elements.service.addEventListener("change", fillOffer);
     form.addEventListener("input", previewOffer);
@@ -1134,7 +1338,7 @@ export function mountAdmin(root, options = {}) {
   }
   function setupRegionFields(form, item) {
     q("#offer-region-settings").innerHTML =
-      '<h3>地区含费总价</h3><p class="note">各地区总价独立保存，留空即关闭该地区。有地区报价时，官网只开放已填写的地区。全部留空后，官网使用默认总价或询价。桌面版也使用默认总价。在「未来订单价格」单独修改默认总价，不会联动地区价格。</p><button id="fill-region-prices" type="button">将当前默认总价填入全部地区</button><p class="note">此操作覆盖本页地区输入；核对后仍需保存并确认才生效。</p><div id="offer-regions" class="offer-regions"></div>';
+      '<h3>地区售价</h3><p class="note">各地区总价独立保存，留空即关闭该地区。有地区报价时，官网只开放已填写的地区。全部留空后，官网使用默认总价或询价。桌面版也使用默认总价。在「未来订单价格」单独修改默认总价，不会联动地区价格。</p><button id="fill-region-prices" type="button">将当前默认总价填入全部地区</button><p class="note">此操作覆盖本页地区输入；核对后仍需保存并确认才生效。</p><div id="offer-regions" class="offer-regions"></div>';
     for (const [code, label] of regions) {
       const field = el("label", `${label}（${code}）`);
       const input = el("input");
@@ -1156,7 +1360,7 @@ export function mountAdmin(root, options = {}) {
       const item = catalog.find((item) => item.id === form.elements.service.value);
       if (!item || !hasRegionalPrices(item)) return;
       if (!Number.isSafeInteger(item?.price) || item.price <= 0 || item.price > 100000) {
-        message("请先设置有效的默认含费总价，再填入地区。", true);
+        message("请先设置有效的默认售价，再填入地区。", true);
         return;
       }
       for (const code of regions.keys()) form.elements["region-" + code].value = item.price;
@@ -1195,7 +1399,7 @@ export function mountAdmin(root, options = {}) {
       prices.some((r) => !Number.isSafeInteger(r.price) || r.price <= fee || r.price > 100000)
     ) {
       message(
-        "请填写有效整数：服务费 0–9999 元，预计 1–10080 分钟；每个含费总价都必须大于服务费。",
+        "请填写有效整数：内部预留 0–9999 元，预计 1–10080 分钟；每个售价都必须大于内部预留。",
         true,
       );
       return;
@@ -1203,7 +1407,7 @@ export function mountAdmin(root, options = {}) {
     confirm(
       "offer",
       { service: item.id, fee, minutes, regions: prices, revision: legacyRevision },
-      `确认保存 ${products.get(item.id)} 的办理设置？\n服务费 ${fee} 元；预计 ${minutes} 分钟。${hasRegionalPrices(item) ? "默认总价保持原值，留空地区将关闭。" : "含费总价保持原值；在「未来订单价格」修改总价。"}仅影响未来订单。`,
+      `确认保存 ${products.get(item.id)} 的办理设置？\n内部预留 ${fee} 元；预计 ${minutes} 分钟。${hasRegionalPrices(item) ? "默认总价保持原值，留空地区将关闭。" : "售价保持原值；在「未来订单价格」修改总价。"}仅影响未来订单。`,
     );
   }
   function acceptPricing(data) {
@@ -1227,7 +1431,7 @@ export function mountAdmin(root, options = {}) {
     const panel = el("section", undefined, "panel pricing-panel");
     panel.id = "pricing-panel";
     panel.hidden = true;
-    panel.innerHTML = '<div class="pricing-heading"><div><h2>定价与利润</h2><p class="note">售价为客户支付的含费总价。以下为成本估算，服务费已包含在售价内，不再加收。</p></div><span id="pricing-status" class="badge"></span></div><form id="pricing-form"><div id="pricing-settings" class="pricing-settings"></div><div class="pricing-toolbar"><label>商品<select id="pricing-service"><option value="">全部商品</option></select></label><label>地区<select id="pricing-region"><option value="">全部地区</option><option value="default">统一价</option></select></label></div><div class="table-wrap"><table class="pricing-table"><thead><tr><th>商品 / 地区</th><th>采购 USD</th><th>含费售价 ¥</th><th>提成 ¥</th><th>总成本 ¥</th><th>贡献利润 ¥ / %</th><th>保本价 ¥</th></tr></thead><tbody id="pricing-rows"></tbody></table></div><p id="pricing-summary" class="notice" aria-live="polite"></p><p class="note">成本 =（采购 + 开卡 + 服务 USD）× 汇率 ÷（1 − 入金费率）+ 收款固定费 + 售价 × 收款费率 + 佣金。总成本已含佣金；利润率 = 贡献利润 ÷ 售价。最终成本四舍五入到分；保本价为连续金额估算，实际售价只允许整数。固定收款费和比例费率会相加，若只按比例收费，请将固定费设为 0。未填采购成本或汇率时不推算利润。</p><div class="tools"><button id="pricing-save" class="primary" type="submit">保存定价与成本</button><button id="pricing-reload" type="button">放弃草稿并重新载入</button></div></form>';
+    panel.innerHTML = '<div class="pricing-heading"><div><h2>定价与利润</h2><p class="note">售价即顾客支付的金额。以下成本和利润估算仅管理员可见。</p></div><span id="pricing-status" class="badge"></span></div><form id="pricing-form"><div id="pricing-settings" class="pricing-settings"></div><div class="pricing-toolbar"><label>商品<select id="pricing-service"><option value="">全部商品</option></select></label><label>地区<select id="pricing-region"><option value="">全部地区</option><option value="default">统一价</option></select></label></div><div class="table-wrap"><table class="pricing-table"><thead><tr><th>商品 / 地区</th><th>采购 USD</th><th>售价 ¥</th><th>提成 ¥</th><th>总成本 ¥</th><th>贡献利润 ¥ / %</th><th>保本价 ¥</th></tr></thead><tbody id="pricing-rows"></tbody></table></div><p id="pricing-summary" class="notice" aria-live="polite"></p><p class="note">成本 =（采购 + 开卡 + 服务 USD）× 汇率 ÷（1 − 入金费率）+ 收款固定费 + 售价 × 收款费率 + 佣金。总成本已含佣金；利润率 = 贡献利润 ÷ 售价。最终成本四舍五入到分；保本价为连续金额估算，实际售价只允许整数。固定收款费和比例费率会相加，若只按比例收费，请将固定费设为 0。未填采购成本或汇率时不推算利润。</p><div class="tools"><button id="pricing-save" class="primary" type="submit">保存定价与成本</button><button id="pricing-reload" type="button">放弃草稿并重新载入</button></div></form>';
     q(".workspace").before(panel);
     const entry = el("button", "定价与利润", "primary");
     entry.id = "pricing-entry";
@@ -1271,10 +1475,10 @@ export function mountAdmin(root, options = {}) {
     });
     q("#pricing-form").addEventListener("submit", (event) => {
       event.preventDefault();
-      if (busy || !pricing || !validPricing(pricing)) return message("请检查全部输入：汇率最多六位小数，其余最多两位；费率为 0–99.99%，售价为大于服务费的整数。", true);
+      if (busy || !pricing || !validPricing(pricing)) return message("请检查全部输入：汇率最多六位小数，其余最多两位；费率为 0–99.99%，售价为大于内部预留的整数。", true);
       if (!pricingDirty) return message("定价没有未保存的修改。");
       const invalidFee = pricing.rows.some((row) => row.price <= (catalog.find((item) => item.id === row.service)?.offer?.fee ?? 0));
-      if (invalidFee) return message("含费售价必须大于商品服务费。", true);
+      if (invalidFee) return message("售价必须大于商品内部预留。", true);
       confirm("price", { action: "savePricing", ...JSON.parse(JSON.stringify(pricing)) }, `确认保存 ${pricing.rows.length} 项启用报价及成本参数？\n将修改未来订单售价及估算成本；已有订单快照保持原值。`, "定价与成本已保存，未来订单使用新报价。");
       pending.pricingEdit = pricingEdit;
     });
@@ -1316,7 +1520,7 @@ export function mountAdmin(root, options = {}) {
       const tr = el("tr"); tr.dataset.index = index;
       const title = products.get(row.service) + " / " + (row.region === "default" ? "统一价" : regionLabel(row.region));
       tr.append(el("td", title));
-      for (const [key, name, decimals, nullable] of [["costUsd", "采购成本", 2, true], ["price", "含费售价", 0, false], ["commissionCny", "佣金", 2, false]]) {
+      for (const [key, name, decimals, nullable] of [["costUsd", "采购成本", 2, true], ["price", "售价", 0, false], ["commissionCny", "佣金", 2, false]]) {
         const td = el("td");
         const input = pricingInput(row[key], title + " " + name, decimals, nullable, (v) => { row[key] = v; });
         input.dataset.field = key;
@@ -1360,7 +1564,7 @@ export function mountAdmin(root, options = {}) {
     const panel = el("details");
     panel.id = "margin-calculator";
     panel.innerHTML =
-      '<summary>试算到账与毛利</summary><p id="margin-note" class="note">ZPAY 1.6% 为可编辑的参考样例，并非商户合同费率。渠道费按含费总价计算，与商品展示的服务费分开。仅在本页试算，不保存、不改变订单或售价。</p><div class="margin-fields"><label for="margin-total">含费总价（元）<input id="margin-total" type="text" inputmode="decimal" autocomplete="off" aria-describedby="margin-note"></label><label for="margin-rate">渠道费率（%）<input id="margin-rate" type="text" inputmode="decimal" autocomplete="off" value="1.6" aria-describedby="margin-note"></label><label for="margin-cost">采购成本（元，可留空）<input id="margin-cost" type="text" inputmode="decimal" autocomplete="off" placeholder="留空表示未知"></label></div><output id="margin-result" for="margin-total margin-rate margin-cost" aria-live="polite" aria-atomic="true"></output>';
+      '<summary>试算到账与毛利</summary><p id="margin-note" class="note">1.6% 为可编辑的参考样例，并非商户合同费率。渠道成本按售价估算，不会另行收取。仅在本页试算，不保存、不改变订单或售价。</p><div class="margin-fields"><label for="margin-total">售价（元）<input id="margin-total" type="text" inputmode="decimal" autocomplete="off" aria-describedby="margin-note"></label><label for="margin-rate">渠道费率（%）<input id="margin-rate" type="text" inputmode="decimal" autocomplete="off" value="1.6" aria-describedby="margin-note"></label><label for="margin-cost">采购成本（元，可留空）<input id="margin-cost" type="text" inputmode="decimal" autocomplete="off" placeholder="留空表示未知"></label></div><output id="margin-result" for="margin-total margin-rate margin-cost" aria-live="polite" aria-atomic="true"></output>';
     q(".settings-grid").append(panel);
     const totalInput = q("#margin-total"),
       rateInput = q("#margin-rate"),
@@ -1380,7 +1584,7 @@ export function mountAdmin(root, options = {}) {
         cost = costInput.value === "" ? null : hundredths(costInput.value);
       if (total === null || total <= 0 || rate === null || rate > 10000 ||
           (costInput.value !== "" && cost === null)) {
-        result.textContent = "请填写大于零的含费总价、0–100% 的渠道费率及可选的非负采购成本，最多两位小数。";
+        result.textContent = "请填写大于零的售价、0–100% 的渠道费率及可选的非负采购成本，最多两位小数。";
         return;
       }
       const channelFee = Math.floor((total * rate + 5000) / 10000),
@@ -1388,7 +1592,7 @@ export function mountAdmin(root, options = {}) {
       result.textContent = `渠道费（总价 × ${rateInput.value}%）：${yuan(channelFee)}；扣渠道费后到账：${yuan(net)}。` +
         (cost === null
           ? "采购成本未知，毛利与毛利率待核实。"
-          : `扣渠道费及采购成本后毛利：${yuan(net - cost)}；毛利率（毛利 ÷ 含费总价）：${((net - cost) / total * 100).toFixed(2)}%。`) +
+          : `扣渠道费及采购成本后毛利：${yuan(net - cost)}；毛利率（毛利 ÷ 售价）：${((net - cost) / total * 100).toFixed(2)}%。`) +
         "金额四舍五入到分；其他成本及税费未计入。";
     };
     panel.addEventListener("input", preview);
@@ -1401,7 +1605,7 @@ export function mountAdmin(root, options = {}) {
     q("#current-price").textContent = item
       ? "当前售价：" +
         money(item.price) +
-        "（含服务费）；新价格仅适用于未来订单。"
+        "。新价格仅适用于未来订单。"
       : "价格尚未加载；新价格仅适用于未来订单。";
   }
   async function loadCatalog(knownRevision) {
@@ -1414,7 +1618,7 @@ export function mountAdmin(root, options = {}) {
       const r = await fetcher("/api/catalog", {
         credentials: "same-origin",
         cache: "no-store",
-        headers: { "X-FrameAI-Offers": "1" },
+        headers: { "X-FrameAI-Offers": "1", "X-FrameAI-Admin": "1" },
       });
       if (!r.ok) throw new Error();
       const data = await r.json();

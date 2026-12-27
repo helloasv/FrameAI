@@ -152,6 +152,56 @@ async function fixture(
   };
 }
 
+test("operator sees only a non-sensitive product handoff and explicitly records channel progress", async (t) => {
+  const job = order({ stage: "processing", operator: "test_staff", workState: "claimed",
+    paymentMode: "zpay", paymentState: "paid", fulfillment: fulfillment({
+      claimState: "claimed", autoSubmit: true, claimedAt: 1800000000,
+    }) });
+  const f = await fixture(t, { queue: [job] });
+  const copied = [];
+  Object.defineProperty(f.win.navigator, "clipboard", { value: { writeText: async text => copied.push(text) } });
+  await f.click(".order-open");
+  assert.match(f.get(".work-panel").textContent, /你已接单/);
+  await f.click("#copy-spec");
+  assert.deepEqual(copied, ["ChatGPT Plus · 美国（US） · 续费"]);
+  assert.equal(f.calls.filter(c => c.url.endsWith("/manage")).length, 0);
+  assert.equal(f.get(".channel-brief a").rel, "noopener noreferrer");
+  for (const action of ["submitted", "hold"]) {
+    await f.click('[data-action="' + action + '"]');
+    assert.equal(f.get("dialog").open, true);
+    job.workState = action;
+    await f.click("#confirm-yes");
+    assert.deepEqual(f.calls.filter(c => c.url.endsWith("/manage")).at(-1).body, { orderId: job.orderId, action });
+    assert.equal(f.get("#copy-spec"), null);
+    assert.equal(f.get('[data-action="' + action + '"]'), null);
+    assert.ok(f.get('[data-action="done"]'));
+  }
+  assert.match(f.get(".work-panel").textContent, /异常待核实/);
+  assert.equal(f.get("#paid-form"), null);
+});
+test("stale claim refreshes the assignee, keeps staff read only and allows explicit admin handover", async (t) => {
+  const job = order({ stage: "paid", paymentMode: "zpay", paymentState: "paid" });
+  const f = await fixture(t, { queue: [job], handler: async (url, body) => {
+    if (url.endsWith("/manage") && body.action === "confirmed") {
+      Object.assign(job, { stage: "processing", operator: "other_staff", workState: "claimed" });
+      return { status: 409, body: { error: "stale_order" } };
+    }
+  } });
+  await f.click(".order-open");
+  await f.click('[data-action="confirmed"]');
+  await f.click("#confirm-yes");
+  assert.match(f.get("#message").textContent, /经办人/);
+  assert.match(f.get(".work-panel").textContent, /other_staff/);
+  assert.equal(f.get(".work-panel button"), null);
+  const admin = await fixture(t, { role: "admin", queue: [job] });
+  await admin.click(".order-open");
+  await admin.click('[data-action="takeover"]');
+  assert.match(admin.get("#confirm-copy").textContent, /原经办人/);
+  await admin.click("#confirm-yes");
+  assert.deepEqual(admin.calls.find(c => c.url.endsWith("/manage")).body, {
+    orderId: job.orderId, action: "takeover", expectedOperator: "other_staff",
+  });
+});
 test("admin page uses only same-origin external CSP-compatible resources", () => {
   const dom = new JSDOM(read("admin.html")),
     doc = dom.window.document;
@@ -702,13 +752,13 @@ test("admin edits per-product included fee and regional totals without changing 
     "1",
   );
   assert.equal(f.get("#offer-form").hidden, false);
-  assert.match(f.get("#offer-preview").textContent, /144 \+ 6 = 150/);
-  assert.match(f.get("#offer-preview-US").textContent, /174 \+ 6 = 180/);
+  assert.match(f.get("#offer-preview").textContent, /¥150/);
+  assert.match(f.get("#offer-preview-US").textContent, /¥180/);
   f.input("#offer-form [name=fee]", "0");
   f.input("#offer-form [name=minutes]", "45");
   f.input("#offer-form [name=region-US]", "");
   f.input("#offer-form [name=region-PH]", "165");
-  assert.match(f.get("#offer-preview").textContent, /150 \+ 0 = 150/);
+  assert.match(f.get("#offer-preview").textContent, /¥150/);
   await f.submit("#offer-form");
   await f.click("#confirm-yes");
   assert.deepEqual(f.calls.find((c) => c.url.endsWith("/offer")).body, {
@@ -786,7 +836,8 @@ test("claimed paid orders alert again, gate fulfillment and copy only a safe tic
   await f.click("#copy-ticket");
   assert.match(copied[0], /续费/);
   assert.match(copied[0], /美国（US）/);
-  assert.match(copied[0], /174 \+ 6 = 180/);
+  assert.match(copied[0], /¥180/);
+  assert.doesNotMatch(copied[0] + f.get("#detail").textContent, /服务费|ZPAY|174 \+ 6/i);
   assert.doesNotMatch(copied[0], /customer@|SYNTHETIC-SECRET|CDK/);
   f.state.queue = [
     order({
@@ -829,14 +880,14 @@ test("ZPAY uses provider recheck and suppresses all manual receipt forms", async
       }),
     ],
   });
-  assert.match(f.get(".intro").textContent, /ZPAY 支付宝/);
+  assert.match(f.get(".intro").textContent, /支付宝/);
   await f.click(".order-open");
   assert.equal(f.get("#paid-form"), null);
   assert.equal(f.get("#paylink-form"), null);
   assert.equal(f.get("#quote-form"), null);
   assert.equal(
     f.get("#detail .actions button").textContent,
-    "向ZPAY 支付宝查单",
+    "向支付宝查单",
   );
   await f.click("#detail .actions button");
   await f.click("#confirm-yes");
@@ -848,7 +899,7 @@ test("ZPAY uses provider recheck and suppresses all manual receipt forms", async
 
 test("ZPAY balance issue guides staff in both queue and details", async (t) => {
   const f = await fixture(t, { queue: [order({ stage: "awaiting_payment", paymentMode: "zpay", paymentState: "review", paymentIssue: "balance" })] });
-  const expected = /ZPAY 商户手续费余额不足，请在 ZPAY 后台补足余额，再让顾客在原单重新获取付款码，无需重下单/;
+  const expected = /收款账户可用余额不足，请管理员补足余额，再让顾客在原单重新获取付款码，无需重下单/;
   assert.match(f.get("#orders").textContent, expected);
   await f.click(".order-open");
   assert.match(f.get("#detail .note").textContent, expected);
@@ -865,7 +916,7 @@ test("margin calculator is admin-only, accessible and local without saving", asy
   assert.equal(panel.open, false);
   assert.equal(panel.querySelector("summary").textContent, "试算到账与毛利");
   assert.match(panel.textContent, /1\.6%.*参考样例.*并非商户合同费率/);
-  assert.match(panel.textContent, /与商品展示的服务费分开/);
+  assert.match(panel.textContent, /不会另行收取/);
   assert.equal(f.get("#margin-result").getAttribute("aria-live"), "polite");
   for (const id of ["margin-total", "margin-rate", "margin-cost"])
     assert.ok(panel.querySelector(`label[for=${id}]`));
@@ -1018,7 +1069,7 @@ test("only ChatGPT offers render and submit regions, including after switching p
     assert.equal(f.get('#offer-form [name^="region-"]'), null, id);
     assert.doesNotMatch(f.get("#offer-form").textContent, /地区|标准价|默认/, id);
     assert.match(f.get("#offer-help").textContent, /未来订单价格/);
-    assert.match(f.get("#offer-preview").textContent, /194 \+ 6 = 200/);
+    assert.match(f.get("#offer-preview").textContent, /¥200/);
     f.input("#offer-form [name=fee]", "8");
     f.input("#offer-form [name=minutes]", "45");
     await f.submit("#offer-form");
@@ -1279,4 +1330,70 @@ test('pending pricing save locks selectors and recreated inputs', async (t) => {
   release();
   await tick();
   assert.equal(f.get('#pricing-region').disabled, false);
+});
+
+test('collection queue counts review and reported, syncs selection and updates with polling', async (t) => {
+  const f = await fixture(t, { queue: [
+    order({ orderId: 'review-local', stage: 'awaiting_payment', paymentState: 'review' }),
+    order({ orderId: 'reported-local', stage: 'reported' }),
+    order({ orderId: 'paid-local', stage: 'paid' }),
+    order({ orderId: 'hold-local', stage: 'processing', workState: 'hold' }),
+    order({ orderId: 'submitted-local', stage: 'processing', workState: 'submitted' }),
+    order({ orderId: 'done-local', stage: 'done' }),
+  ] });
+  assert.equal(f.get('[data-queue-count=reported]').textContent, '2 笔');
+  assert.equal(f.get('[data-queue-count=paid]').textContent, '1 笔');
+  assert.equal(f.get('[data-queue-count=processing]').textContent, '2 笔');
+  assert.equal(f.get('[data-queue-count=done]').textContent, '1 笔');
+  assert.ok(f.get('.recharge-queue').compareDocumentPosition(f.get('.consultations')) & f.win.Node.DOCUMENT_POSITION_FOLLOWING);
+  assert.equal(f.get('.consultations').hidden, true);
+  f.input('#search', 'not-an-order');
+  await f.click('[data-queue=reported]');
+  assert.equal(f.get('#search').value, '');
+  assert.equal(f.get('#filter').value, 'reported');
+  assert.equal(f.get('#orders').children.length, 2);
+  assert.equal(f.get('[data-queue=reported]').getAttribute('aria-pressed'), 'true');
+  f.get('#filter').value = 'processing';
+  f.get('#filter').dispatchEvent(new f.win.Event('change'));
+  assert.equal(f.get('[data-queue=reported]').getAttribute('aria-pressed'), 'false');
+  assert.equal(f.get('[data-queue=processing]').getAttribute('aria-pressed'), 'true');
+  assert.equal(f.get('#orders').children.length, 2);
+  await f.click('[data-queue=done]');
+  assert.equal(f.get('#orders').children.length, 1);
+  f.state.queue = [];
+  await f.poll();
+  assert.equal(f.get('[data-queue-count=done]').textContent, '0 笔');
+  assert.match(f.get('#empty').textContent, /确认实际到账与交付/);
+  await f.click('#recharge-todo');
+  assert.equal(f.get('#filter').value, 'paid');
+  assert.equal(f.get('#recharge-todo').getAttribute('aria-pressed'), 'true');
+});
+
+test('inline synthetic walkthrough works with no orders and makes no requests', async (t) => {
+  const f = await fixture(t, { queue: [] });
+  const before = f.calls.length;
+  assert.equal(f.get('.recharge-queue').hidden, false);
+  assert.equal(f.get('#queue-demo').hidden, true);
+  await f.click('#queue-demo-toggle');
+  assert.equal(f.get('#queue-demo-toggle').getAttribute('aria-expanded'), 'true');
+  assert.equal(f.get('#queue-demo').hidden, false);
+  for (const label of ['模拟到账', '开始人工办理', '记录渠道已提交', '确认已实际交付']) {
+    assert.equal(f.get('#queue-demo-next').textContent, label);
+    await f.click('#queue-demo-next');
+  }
+  assert.equal(f.get('#queue-demo-next').disabled, true);
+  assert.match(f.get('#queue-demo-status').textContent, /演练已完成/);
+  assert.equal(f.doc.querySelectorAll('.queue-demo-steps .complete').length, 4);
+  assert.equal(f.doc.querySelectorAll('dialog').length, 1);
+  assert.equal(f.get('#queue-demo a'), null);
+  assert.equal(f.get('#orders').children.length, 0);
+  await f.click('#queue-demo-reset');
+  assert.equal(f.get('#queue-demo-next').textContent, '模拟到账');
+  assert.equal(f.get('#queue-demo-next').disabled, false);
+  assert.equal(f.calls.length, before);
+  f.state.queue = [order({ email: 'private-customer@example.invalid' })];
+  await f.poll();
+  assert.doesNotMatch(f.get('#queue-demo').textContent, /private-customer|11111111/);
+  await f.click('#queue-demo-toggle');
+  assert.equal(f.get('#queue-demo').hidden, true);
 });

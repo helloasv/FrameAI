@@ -119,7 +119,7 @@ async function scenario() {
       const {user}=await buyer.api("session");
       assert.equal(user.role,"admin");
       assert.equal(user.email,"");
-    } else assert.equal((await buyer.api("register",account("buyer"))).checkoutMode,"zpay");
+    } else assert.equal((await buyer.api("register",account("buyer"))).checkoutMode,"alipay");
     desk=new JSDOM(html("admin.html"),{url:origin+"/admin",pretendToBeVisual:true});
     desk.window.HTMLDialogElement.prototype.showModal = function(){this.open=true;};
     desk.window.HTMLDialogElement.prototype.close = function(){this.open=false;};
@@ -136,12 +136,12 @@ async function scenario() {
       field.value=value;
       field.dispatchEvent(new desk.window.Event("input",{bubbles:true}));
     }
-    assert.match(admin("#offer-preview").textContent,/144 \+ 6 = 150/);
+    assert.match(admin("#offer-preview").textContent,/¥150/);
     form.dispatchEvent(new desk.window.Event("submit",{bubbles:true,cancelable:true}));
     admin("#confirm-yes").click();
     const catalog=async()=> (await (await staff.fetch("/api/catalog",{headers:{"X-FrameAI-Offers":"1"}})).json()).items[0];
     for(let i=0;i<50 && !(await catalog()).offer.regions.length;i++)await new Promise(r=>setTimeout(r,15));
-    assert.deepEqual((await catalog()).offer,{fee:6,minutes:25,regions:[{region:"US",price:180}]});
+    assert.deepEqual((await catalog()).offer,{minutes:25,regions:[{region:"US",price:180}]});
     workbench.destroy();
     workbench=mountAdmin(admin("#admin"),{fetch:staff.fetch});
     await workbench.ready;
@@ -162,9 +162,14 @@ async function scenario() {
     await until(()=>el('[data-region="US"][aria-pressed=true]') && idle(),"choose region");
     el('[data-purpose="renew"]').click();
     await until(()=>el('[data-purpose="renew"][aria-pressed=true]') && idle(),"choose purpose");
-    assert.match(el(".fee-breakdown").textContent,/174 .*6 .*180/);
+    const checkCustomerPrice = () => {
+      assert.match(el("#membership").textContent,/¥180/);
+      assert.doesNotMatch(el("#membership").textContent,/服务费|含费|手续费|ZPAY|聚合平台|¥174/i);
+    };
+    checkCustomerPrice();
     el('[data-go="buy"]').click();
     await until(()=>el("#purchase")&&idle(),"confirmation");
+    checkCustomerPrice();
     assert.equal((await buyer.api("orders")).items.length,0,"confirmation waits for consent");
     const contact=el("#purchase [name=contactEmail]");
     assert.equal(Boolean(contact),legacyOwner);
@@ -197,6 +202,11 @@ async function scenario() {
     const id=list[0].orderId;
     assert.deepEqual(paymentRequests,balance?[{orderId:id}]:[],"native retry uses the existing order only");
     const firstStatus=await buyer.api("status",{orderId:id,action:"read"});
+    checkCustomerPrice();
+    assert.equal(firstStatus.paymentMode,"alipay");
+    assert.equal(firstStatus.fulfillment.fee,undefined);
+    assert.equal(list[0].fulfillment.fee,undefined);
+    if(!hosted) assert.doesNotMatch(JSON.stringify([list, firstStatus]), /zpay/i);
     if (!hosted) assert.match(firstStatus.paymentUrl,/^https:\/\/qr\.alipay\.com\/fixture_[1-9][0-9]{31}$/,"native qrcode wins over the different payurl");
     await visitCashier(firstStatus);
     if(decodeQR && !hosted) {
@@ -209,8 +219,8 @@ async function scenario() {
     }
     const stage=async()=> (await buyer.api("status",{orderId:id,action:"read"})).stage;
     assert.equal(list[0].price,180);
-    assert.deepEqual(sent[0].selection,{region:"US",purpose:"renew",fee:6,minutes:25,autoSubmit:true});
-    assert.equal(list[0].paymentMode,"zpay");
+    assert.deepEqual(sent[0].selection,{region:"US",purpose:"renew",minutes:25,autoSubmit:true});
+    assert.equal(list[0].paymentMode,"alipay");
     assert.equal(list[0].merchantOrder,undefined);
     assert.equal(list[0].fulfillment.claimState,"unpaid");
     assert.ok(!el('[data-go="claim"]'));
@@ -249,22 +259,38 @@ async function scenario() {
     assert.equal(Object.hasOwn(claimed.fulfillment,"cdk"),false);
     assert.ok(!el('.claim-code')&&!el('[data-go="claim"]'),"paid order needs no customer handoff");
     assert.ok(!el('.fulfillment-timer'),"order page omits timers");
+    assert.equal(claimed.targetAvailable,true);
+    assert.ok(!claimed.targetHint.includes("@example.invalid") || claimed.targetHint.includes("*"));
+    assert.ok(el('[data-go="target_same"]'));
+    el('[data-go="target_same"]').click();
+    await until(()=>!el('[data-go="target_same"]') && idle(),"account selection");
+    assert.equal((await buyer.api("status",{orderId:id,action:"read"})).accountTarget,"same");
     await workbench.refresh();
-    assert.equal(notifications.length,before+1,"one alert for already-ready paid order");
+    assert.match(admin(".work-target").textContent,/顾客已选下单邮箱/);
+    assert.equal(notifications.length,before+2,"settlement and a separate target selection");
+    await workbench.refresh();
+    assert.equal(notifications.length,before+2,"no repeated alerts on refresh");
     assert.ok(!JSON.stringify(notifications).includes("@example.invalid"));
     const action = label => Array.from(desk.window.document.querySelectorAll("#detail button")).find(b=>b.textContent===label);
-    for(const [label,next] of [["开始人工办理","processing"],["确认已实际交付","done"]]){
+    for(const [label,next] of [["开始人工办理","processing"],["记录渠道已提交","processing"],["标记异常","processing"],["确认已实际交付","done"]]){
       await until(()=>action(label),"staff "+label);
       action(label).click();
       admin("#confirm-yes").click();
       await until(()=>!action(label),"staff accepted "+label);
       assert.equal(await stage(),next);
+      const progress=(await staff.api("queue")).items.find(x=>x.orderId===id);
+      const internal=({ "开始人工办理":"claimed", "记录渠道已提交":"submitted", "标记异常":"hold", "确认已实际交付":"done" })[label];
+      assert.equal(progress.workState,internal);
+      assert.ok(progress.operator);
+      const publicOrder=(await buyer.api("orders")).items.find(x=>x.orderId===id);
+      assert.equal(publicOrder.stage,next);
+      assert.ok(!("operator" in publicOrder) && !("workState" in publicOrder));
       el('[data-go="refresh"]').click();
       await until(()=>el('[data-stage="'+next+'"]')&&idle(),"buyer sees "+next);
     }
     await callback(payment.query,true);
     assert.equal(await stage(),"done");
-    assert.deepEqual(await request({op:"counts",id}),{orders:1,amount:"180.00",events:{...(balance?{zpay_balance:1,zpay_retry:1}:{}),payment_verified:1,auto_submit:1,confirmed:1,done:1}});
+    assert.deepEqual(await request({op:"counts",id}),{orders:1,amount:"180.00",events:{...(balance?{zpay_balance:1,zpay_retry:1}:{}),payment_verified:1,auto_submit:1,target_same:1,confirmed:1,submitted:1,hold:1,done:1}});
     const stale=await buyer.api("purchase",{...sent[0],requestId:randomUUID(),expectedPrice:150,selection:{...sent[0].selection,region:"default"}},409);
     assert.equal(stale.error,"price_changed");
     const fallback=await buyer.api("purchase",{...sent[0],requestId:randomUUID()},201);

@@ -133,7 +133,7 @@ class PurchaseContactTests(HttpFixture, unittest.TestCase):
         self.assertEqual(len(gateway.created), 1)
         read = self.call('status', dict(orderId=receipt['orderId'], action='read'), token)
         self.assertEqual(read[0], 200)
-        self.assertEqual(read[1]['paymentMode'], 'zpay')
+        self.assertEqual(read[1]['paymentMode'], 'alipay')
         self.assertEqual(read[1]['paymentState'], 'waiting')
 
 
