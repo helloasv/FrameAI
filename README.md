@@ -10,20 +10,27 @@
 
 默认由客服人工发送支付宝商户链接并核销。已启用扫码收款的站点会为新定价网站订单自动生成专属二维码，核实后提醒客服，无需顾客上报。界面按每单实际模式显示。旧单仍使用人工收款流程。会员充值、交付和售后由客服人工负责。
 
+## 地区、价格和办理码
+
+在商品页按本人账号的实际账单地区选择开通、升级或续费。商品卡按在售最低实付金额展示，有多种总价时标记「起」。订单总额已含服务费。付款核实后，在该笔会员订单内点「一键提交办理」。办理码（CDK）已绑定下单人，无需转发，也不能在第三方网站使用。办理时间从提交起算，仅作预计。实际完成后请在本人账号核对权益。
+
 ## 工作台
 
 管理员首次使用服务器签发的限时邀请开通。登录后设置公开联系方式、管理商品价格，按需邀请客服。保持页面开启，工作台约每 15 秒检查新订单、付款上报、已收款待办、售后请求和售前回访。可在支持的浏览器开启系统通知。关页、休眠、浏览器节流或网络中断会影响提醒。自动单只允许查单与人工履约，不允许人工修改收款结果。人工单需先在商户端核实到账。
+
+「管理设置 → 会员办理设置」可逐个调整已包含的服务费、预计时间和地区总价。未填写的地区不对外报价。修改默认总价请用「未来订单价格」。修改后只影响新订单。「试算到账与毛利」使用可编辑的参考通道费率，仅在当前页面计算。客服在买家提交办理后操作「开始人工办理」，核实实际交付后再确认完成。
 
 ## 部署与验证
 
 只发布九项静态资源，分别为 `index.html`、`styles.css`、`store.js`、`app.js`、`order-qr.js`、`logo.svg`、`admin.html`、`admin.css`、`admin.js`。保留二维码库许可。下载目录继续提供经过校验的 Windows 公测 5 及其对应源码，商城更新不更换客户端制品。
 
-先升级[订单服务 v5](https://github.com/helloasv/FrameAI/tree/main/booking)与 Nginx，再切换静态目录。HTTPS 同源 POST，保留浏览器 Cookie。历史 `booking.js` 只供兼容测试。不要发布数据库、测试、邀请码或运维脚本。
+先升级[订单服务 v6](https://github.com/helloasv/FrameAI/tree/main/booking)与 Nginx，再切换静态目录。HTTPS 同源 POST，保留浏览器 Cookie。历史 `booking.js` 只供兼容测试。不要发布数据库、测试、邀请码或运维脚本。
 
 ```sh
 node website/website.test.cjs
 node --test website/admin.test.cjs website/booking.test.cjs website/store-payment.test.cjs
 node website/alipay.integration.cjs
+node website/zpay.integration.cjs
 node website/portal.integration.cjs
 node website/checkout.integration.cjs
 ```

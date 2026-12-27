@@ -111,7 +111,20 @@ async function scenario() {
     assert.ok(!JSON.stringify(notifications).includes("@example.invalid"));
     await until(()=>el('[data-stage="paid"]')&&idle(),"automatic browser refresh");
     assert.ok(!el("#qr")&&!el('[data-go="pay"]'));
-    assert.match(el("#membership").textContent,/待充值/);
+    assert.match(el("#membership").textContent,/已付款 · 待提交办理/);
+    const ready=await buyer.api("status",{orderId:id,action:"read"});
+    assert.equal(ready.fulfillment.claimState,"ready");
+    assert.match(ready.fulfillment.cdk,/^FA-(?:[A-Z0-9]{5}-){3}[A-Z0-9]{5}$/);
+    assert.equal(el(".claim-code code").textContent,ready.fulfillment.cdk);
+    assert.ok(!el('input[name="cdk"]'),"owner does not retype code");
+    await staff.api("manage",{orderId:id,action:"confirmed"},409);
+    el('[data-go="claim"]').click();
+    await until(()=>el('[data-claim-state="claimed"]')&&idle(),"one-click owner claim");
+    assert.ok(!el('[data-go="claim"]'));
+    const claimed=await buyer.api("status",{orderId:id,action:"read"});
+    assert.equal(claimed.fulfillment.claimState,"claimed");
+    assert.ok(Number.isInteger(claimed.fulfillment.claimedAt));
+    assert.match(el("#membership").textContent,/预计排队约 30 分钟/);
     const openOrder=()=>admin('[aria-label="查看订单 '+id+'"]').click();
     openOrder();
     assert.ok(!admin("#paid-form")&&!admin("#paylink-form"));
@@ -129,7 +142,7 @@ async function scenario() {
     assert.equal((await request({op:"counts",id:again})).verified,1);
     await workbench.refresh();
     assert.match(admin("#recharge-todo").textContent,/1 笔/);
-    console.log("Offline Alipay checkout passed: signed precreate, QR SVG, merchant and amount checks, repeated callback, customer auto-refresh, one staff notification, manual fulfilment, late replay and signed query recovery.");
+    console.log("Offline Alipay checkout passed: signed precreate, QR SVG, merchant and amount checks, repeated callback, customer auto-refresh, one staff notification, owner claim before manual fulfilment, late replay and signed query recovery.");
   } finally {
     workbench?.destroy();
     desk?.window.close();browser?.window.close();

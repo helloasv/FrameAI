@@ -2,3 +2,7 @@
 .consultations{margin-bottom:22px}.consultation{display:flex;align-items:center;gap:18px;flex-wrap:wrap;padding:12px 0;border-top:1px solid var(--line);font-size:13px}.consultation>span:first-child{flex:1;overflow-wrap:anywhere}.consultation button{margin-left:auto}
 
 .recharge-todo{display:block;width:100%;text-align:left;border:2px solid var(--accent);font-size:17px;font-weight:750}
+
+#margin-calculator{grid-column:1/-1;border-top:1px solid var(--line);padding-top:18px}#margin-calculator summary{font-size:14px}#margin-calculator summary:focus-visible{outline:3px solid #73c8cd;outline-offset:3px}#margin-calculator .note{margin-top:14px}.margin-fields{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0 20px}#margin-result{margin-top:0}@media(max-width:780px){.margin-fields{grid-template-columns:1fr}}
+
+#offer-form{grid-column:1/-1;border-top:1px solid var(--line);padding-top:24px}.offer-fields,.offer-regions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 20px}.offer-regions small{display:block;margin-top:7px;font-weight:400}.fulfillment-wait.late{background:#fff4db;border-color:#ecd49e;color:#805516}#copy-ticket{margin:0 8px 12px 0}@media(min-width:1051px){.offer-regions{grid-template-columns:repeat(4,minmax(0,1fr))}}@media(max-width:480px){.offer-fields,.offer-regions{grid-template-columns:1fr}}

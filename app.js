@@ -50,7 +50,8 @@ export function validStatus(body, id) {
   return body && body.orderId === id && orderIdPattern.test(body.orderId) && titles.has(body.service) &&
     (body.price === null || (Number.isSafeInteger(body.price) && body.price >= 1 && body.price <= 100000)) &&
     Object.hasOwn(stages, body.stage) && typeof body.supportRequested === 'boolean' &&
-    (body.paymentUrl === null || (body.stage === 'awaiting_payment' && body.price !== null && typeof body.paymentUrl === 'string' && paymentPattern.test(body.paymentUrl))) &&
+    (body.paymentUrl === null || (body.stage === 'awaiting_payment' && body.price !== null && typeof body.paymentUrl === 'string' && (paymentPattern.test(body.paymentUrl) || (body.paymentMode === 'zpay' && /^https:\/\/zpayz\.cn\/pay\/[A-Za-z0-9\/_-]{1,160}(?![\s\S])/.test(body.paymentUrl))))) &&
+    (body.fulfillment === undefined || (body.fulfillment && ['default', 'US', 'PH', 'CL', 'JP', 'EG', 'DE', 'MX', 'SE'].includes(body.fulfillment.region) && ['open', 'upgrade', 'renew'].includes(body.fulfillment.purpose) && Number.isSafeInteger(body.fulfillment.fee) && body.fulfillment.fee >= 0 && Number.isSafeInteger(body.fulfillment.minutes) && body.fulfillment.minutes > 0 && ['unpaid', 'ready', 'claimed'].includes(body.fulfillment.claimState) && (body.fulfillment.claimedAt === null || (Number.isSafeInteger(body.fulfillment.claimedAt) && body.fulfillment.claimedAt > 0)) && (body.fulfillment.cdk === undefined || (['paid', 'processing', 'done'].includes(body.stage) && body.fulfillment.claimState !== 'unpaid' && typeof body.fulfillment.cdk === 'string' && /^FA-(?:[A-Z0-9]{5}-){3}[A-Z0-9]{5}(?![\s\S])/.test(body.fulfillment.cdk))))) &&
     (body.contact === null || (['wechat', 'email'].includes(body.contact?.kind) && typeof body.contact.value === 'string' && body.contact.value.trim().length > 0 && body.contact.value.length <= 254 && !/[\u0000-\u001f\u007f]/.test(body.contact.value)));
 }
 export function deliveryGuide(service) {

@@ -153,6 +153,9 @@ async function main() {
       assert.equal((await session.api("session")).user.role, "staff");
     }
     await other.api("register", account("other"));
+    await admin.api("offer", { service: "chatgpt-plus", fee: 6, minutes: 30, regions: [{ region: "US", price: 180 }] });
+    const offerCatalog = await (await buyer.fetch("/api/catalog", { headers: { "X-FrameAI-Offers": "1" } })).json();
+    assert.deepEqual(offerCatalog.items.find((item) => item.id === "chatgpt-plus").offer, { fee: 6, minutes: 30, regions: [{ region: "US", price: 180 }] });
     await staffA.api("price", { service: "chatgpt-plus", price: 999 }, 403);
     await other.api("queue", {}, 403);
     const credentials = account("buyer");
@@ -281,10 +284,12 @@ async function main() {
       const order = orders.find((item) => !orderIds.includes(item.orderId));
       assert.ok(order, "new account-owned order");
       assert.equal(order.price, price);
+      assert.deepEqual(order.fulfillment, { region: "default", purpose: "open", fee: 6, minutes: 30, claimState: "unpaid", claimedAt: null });
       orderIds.push(order.orderId);
       const purchase = JSON.parse(
         requests.findLast((item) => item.route === "/api/portal/purchase").body,
       );
+      assert.deepEqual(purchase.selection, { region: "default", purpose: "open", fee: 6, minutes: 30 });
       assert.equal(
         (await buyer.api("purchase", purchase)).orderId,
         order.orderId,
@@ -373,6 +378,26 @@ async function main() {
           ...(action === "paid" ? { amount: price } : {}),
         });
         await refresh(value);
+        if (action === "paid") {
+          assert.ok(get('[data-go="claim"]'), "paid owner must submit the order");
+          assert.match(text(), /已付款 · 待提交办理/);
+          const status = await buyer.api("status", { orderId: order.orderId, action: "read" });
+          assert.equal(status.fulfillment.claimState, "ready");
+          assert.match(status.fulfillment.cdk, /^FA-(?:[A-Z0-9]{5}-){3}[A-Z0-9]{5}$/);
+          assert.equal(Object.hasOwn((await buyer.api("orders")).items.find((item) => item.orderId === order.orderId).fulfillment, "cdk"), false, "list omits private code");
+          assert.equal(Object.hasOwn((await staffA.api("queue")).items.find((item) => item.orderId === order.orderId).fulfillment, "cdk"), false, "staff queue omits private code");
+          await staffB.api("manage", { orderId: order.orderId, action: "confirmed" }, 409);
+          await other.api("claim", { orderId: order.orderId, cdk: status.fulfillment.cdk }, 404);
+          click('[data-go="claim"]');
+          await until(() => get('[data-claim-state="claimed"]') && !get('[data-go="claim"]'), "owner one-click handoff");
+          const claim = JSON.parse(requests.findLast((item) => item.route === "/api/portal/claim").body);
+          assert.deepEqual(claim, { orderId: order.orderId, cdk: status.fulfillment.cdk });
+          const claimed = await buyer.api("status", { orderId: order.orderId, action: "read" });
+          assert.equal(claimed.fulfillment.claimState, "claimed");
+          assert.ok(Number.isInteger(claimed.fulfillment.claimedAt));
+          await buyer.api("claim", claim);
+          assert.equal((await buyer.api("status", { orderId: order.orderId, action: "read" })).fulfillment.claimedAt, claimed.fulfillment.claimedAt, "retry preserves claim time");
+        }
       }
       assert.match(
         text(),
@@ -631,7 +656,7 @@ async function main() {
     assert.equal(adminDom.window.sessionStorage.length, 0);
     assert.deepEqual(errors, []);
     console.log(
-      "Portal integration passed: account and staff isolation, deep links, register/return, purchases/retries, QR and payment progress, repricing, login/reload; real workbench login, live price/contact changes, new order and confirmed payment link.",
+      "Portal integration passed: account and staff isolation, deep links, register/return, purchases/retries, QR and payment progress, included service fee, owner-only one-click claim gate, repricing, login/reload; real workbench login, live price/contact changes, new order and confirmed payment link.",
     );
   } finally {
     workbench?.destroy();
