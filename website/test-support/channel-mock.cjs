@@ -4,7 +4,7 @@ const {createServer} = require('node:http');
 const nativeFetch = globalThis.fetch;
 
 exports.createChannelMock = async function createChannelMock() {
-  const approvals = new Map(), orders = new Map();
+  const approvals = new Map(), reservations = new Map(), orders = new Map();
   let funds = 0, submissions = 0;
   const server = createServer(async (req, res) => {
     let raw = '';
@@ -12,13 +12,28 @@ exports.createChannelMock = async function createChannelMock() {
     const data = JSON.parse(raw || '{}');
     let code = 200, result;
     const approval = approvals.get(data.orderId);
-    const eligible = approval?.ownerConsent === true && approval.email === data.email &&
+    const eligible = reservations.get(data.orderId)?.sent === true && approval?.ownerConsent === true && approval.email === data.email &&
       approval.plan === data.plan && approval.region === data.region && approval.purpose === data.purpose;
-    if (req.url === '/owner/approve') {
+    if (req.url === '/reserve') {
+      assert.equal(data.email.endsWith('@example.invalid'), true);
+      if (!reservations.has(data.orderId)) reservations.set(data.orderId, {
+        supplyRef: 'RS' + data.orderId.replaceAll('-', '').slice(0, 18) + '1', sent: false
+      });
+      result = {...reservations.get(data.orderId)};
+    } else if (req.url === '/invite') {
+      const reservation = reservations.get(data.orderId);
+      assert.ok(reservation, 'reserve the original supplier order before invitation');
+      assert.equal(data.supplyRef, reservation.supplyRef);
+      reservation.sent = true;
+      result = {sent: true, supplyRef: reservation.supplyRef};
+    } else if (req.url === '/owner/approve') {
+      assert.equal(reservations.get(data.orderId)?.sent, true, 'owner acts only after external invitation');
       assert.equal(data.email.endsWith('@example.invalid'), true);
       assert.equal(data.ownerConsent, true);
-      approvals.set(data.orderId, data);
-      result = {approved: true};
+      // An ordinary identifier containing "key" is distinct from an API key.
+      const reference = 'MONKEY' + data.orderId.replaceAll('-', '').slice(0, 16) + '1';
+      approvals.set(data.orderId, {...data, reference});
+      result = {approved: true, reference};
     } else if (req.url === '/preflight') {
       result = {eligible, state: !eligible ? 'owner_or_spec_mismatch' : funds < 1 ? 'insufficient_funds' : 'ready'};
     } else if (req.url === '/submit') {
@@ -27,7 +42,7 @@ exports.createChannelMock = async function createChannelMock() {
       else if (!eligible || funds < 1) { code = 409; result = {state: !eligible ? 'owner_or_spec_mismatch' : 'insufficient_funds'}; }
       else {
         funds--; submissions++;
-        const order = {orderId: data.orderId, receipt: 'FX' + data.orderId.replaceAll('-','').slice(0,18) + '1', state: 'pending', benefitGranted: false};
+        const order = {orderId: data.orderId, receipt: approval.reference, state: 'pending', benefitGranted: false};
         orders.set(data.orderId, order);
         // Accepted by the channel but acknowledgement lost: reconcile original.
         code = 504; result = {state: 'timeout_after_acceptance'};

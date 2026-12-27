@@ -78,9 +78,12 @@ class CustomerHandoffTests(StoreFixture, unittest.TestCase):
         self.assertFalse(self.read(order_id)['handoffEditable'])
         self.assertEqual(self.read(order_id)['deliveryState'], 'started')
         self.rejects(lambda: self.submit(order_id, revision=2), 'handoff_locked')
-        self.manage(3, order_id, 'submitted', revision=3, receipt='SYNTHETIC123')
-        self.rejects(lambda: self.manage(3, order_id, 'done', revision=4), 'verification_required')
-        self.manage(3, order_id, 'done', revision=4, verified=True)
+        self.manage(3, order_id, 'reserve', revision=3, supplyRef='SUPPLY123')
+        self.manage(3, order_id, 'sent', revision=4)
+        self.read(order_id, 'redeem_report', reference='SYNTHETIC123', revision=5)
+        self.manage(3, order_id, 'submitted', revision=6, receipt='SYNTHETIC123', verified=True)
+        self.rejects(lambda: self.manage(3, order_id, 'done', revision=7), 'verification_required')
+        self.manage(3, order_id, 'done', revision=7, verified=True)
         self.assertEqual(self.read(order_id)['deliveryState'], 'done')
         self.assertNotIn('email', self.dispatch(3, 'queue', {})[1]['items'][0]['handoff'])
 
@@ -133,7 +136,7 @@ class CustomerHandoffTests(StoreFixture, unittest.TestCase):
             self.manage(3, oid, 'confirmed')
         def snapshot(db):
             tables = [r[0] for r in db.execute("""SELECT name FROM sqlite_master
-                WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name!='order_handoff'""")]
+                WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT IN ('order_handoff','order_redemption')""")]
             self.assertEqual(len(tables), 18)
             return {name: [tuple(r) for r in db.execute('SELECT * FROM "' + name + '"')] for name in tables}
         with self.store.connection() as db:
@@ -144,13 +147,14 @@ class CustomerHandoffTests(StoreFixture, unittest.TestCase):
         self.manage(3, retained[1], 'submitted', revision=1, receipt='HISTORY556')
         self.manage(3, retained[1], 'done', revision=2)
         with self.store.connection() as db:
+            db.execute('DROP TABLE order_redemption')
             db.execute('DROP TABLE order_handoff')
             db.execute('PRAGMA user_version=10')
             before = snapshot(db)
             self.assertEqual(len(before['orders']), 2)
         migrated = booking.Store(self.path)
         with migrated.connection() as db:
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 11)
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 12)
             self.assertEqual(snapshot(db), before)
             self.assertEqual(db.execute('SELECT count(*) FROM order_handoff').fetchone()[0], 0)
             self.assertEqual(db.execute('PRAGMA foreign_key_check').fetchall(), [])

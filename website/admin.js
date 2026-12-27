@@ -70,7 +70,7 @@ const settled = (o) => automatic(o) && o.paymentState === "paid";
 const needsRecharge = (o) => o.stage === "paid" && (manualOrder(o) || settled(o));
 const guidance = (o) => ["registration-help", "install", "setup"].includes(o.service);
 const workLabels = { claimed: "已接单", submitted: "已提交渠道", hold: "异常待核实", done: "已交付" };
-const deliveryActions = new Set(["confirmed", "prepare", "submitted", "hold", "takeover", "done"]);
+const deliveryActions = new Set(["confirmed", "prepare", "reserve", "sent", "resume", "submitted", "hold", "takeover", "done"]);
 const canWork = (o, user) => o.stage === "processing" && !!o.operator && o.operator === user.username;
 const stageLabel = (o) =>
   needsRecharge(o)
@@ -101,6 +101,9 @@ const errors = {
   execution_conflict: "进度已变化。请先查原交易，勿重复充值。",
   handoff_required: "顾客还未提交办理账号。请让顾客在原订单内补充资料。",
   verification_required: "请先核查原交易结果及会员权益。",
+  invalid_reference: "请填渠道提供的业务单号，勿填兑换码、登录资料或站内订单号。",
+  supply_conflict: "这笔渠道发起单已关联其他订单。请核查原单，勿重复发起。",
+  redemption_conflict: "办理进度或业务单号不匹配，请刷新后核对渠道原单。",
   subscription_conflict: "现有订阅情况不适合直接办理。请先核对套餐和到期情况。",
   receipt_conflict: "此渠道单号已用于其他工单，请核对原交易。",
   pricing_changed: "定价已被其他操作更新。草稿仍保留，请重新载入后核对，不能覆盖旧版本。",
@@ -164,7 +167,7 @@ const taskState = (o) => o.stage === "processing" ? o.execution?.state || "unava
 const subscriptionLabels = { inactive: "无有效订阅", active: "有有效订阅", unknown: "暂不确定" };
 // Operator checks only. Never pass customer/order fields to an external site.
 const channelGuide = [
-  ["chatgpt", "ChatGPT", "核对实际套餐、账单地区与原订阅。由本人完成授权，确认渠道预检通过。", "https://help.zovocard.com/zhcn/help/gpt-direct/"],
+  ["chatgpt", "ChatGPT", "核对实际套餐、账单地区与原订阅。确认渠道支持顾客本人操作并能查询结果。", "https://help.zovocard.com/zhcn/help/cdk/"],
   ["claude", "Claude", "核对 Pro、Max 的具体档位。身份验证由顾客本人完成。Ultra 不自动对应 Max 20×。", "https://support.claude.com/en/articles/14328960-identity-verification-on-claude"],
   ["google", "Gemini", "核对个人 Google 账号与现有 Google One 方案。AI 会员、额外点数与 Workspace 分开办理。", "https://one.google.com/about/google-ai-plans/"],
   ["grok", "Grok", "核对原订阅的购买平台。区分网页、应用商店订阅及 API 余额。", "https://docs.grok.com/grok/faq"],
@@ -184,6 +187,13 @@ function deskPriority(o, user) {
   if (o.stage === "processing" && !canWork(o, user))
     return ["others", o.operator ? "同事办理中" : "待接管", "gray", o.operator ? 9 : 4];
   if (state === "hold") return ["issue", reasonNames[o.execution.reason] || "待核查", "red", 0];
+  if (state === "started" && o.redemption) {
+    const phase = o.redemption.phase;
+    if (phase === "sent") return ["mine", "等顾客回填", "amber", 8];
+    if (phase === "reported") return ["mine", "顾客已回填", "teal", 1];
+    if (phase === "reserved") return ["mine", "待通知顾客", "blue", 2];
+    return ["mine", "待关联渠道", "blue", 2];
+  }
   if (state === "started") return ["mine", "待录回执", "blue", 1];
   if (state === "submitted") return ["mine", "待验收", "blue", 2];
   if (needsTarget(o)) return [state === "paid" ? "ready" : "mine", "待补资料", "amber", 7];
@@ -201,7 +211,7 @@ export function matchReceipts(csv, jobs, user) {
   const lines = csv.replace(/^\uFEFF/, "").trim().split(/\r?\n/);
   const invalid = () => { throw new Error("请使用「工单号,渠道单号」两列，最多 200 行。单号须唯一，且与已登记回执一致。"); };
   if (lines.shift() !== "工单号,渠道单号" || !lines.length || lines.length > 200) invalid();
-  const available = new Map(jobs.filter((o) => isJob(o) && canWork(o, user) &&
+  const available = new Map(jobs.filter((o) => isJob(o) && !o.redemption && canWork(o, user) &&
     ["started", "hold"].includes(taskState(o))).map(o => [o.orderId, o]));
   const matches = new Map(), ids = new Set(), refs = new Set();
   for (const line of lines) {
@@ -446,7 +456,7 @@ export function mountAdmin(root, options = {}) {
     q("#ops-next").onclick = next;
     input.oninput = () => { active = null; pinned = false; draw(); };
     function matchable() {
-      return items.filter(o => isJob(o) && canWork(o, user) && ["started","hold"].includes(taskState(o))
+      return items.filter(o => isJob(o) && !o.redemption && canWork(o, user) && ["started","hold"].includes(taskState(o))
         && /^[0-9a-f-]{36}$/.test(o.orderId));
     }
     q("#ops-export").onclick = () => {
@@ -511,7 +521,8 @@ export function mountAdmin(root, options = {}) {
       }
       const needle = input.value.trim().toLowerCase();
       const visible = jobs.filter(o => matches(o,lane) &&
-        [o.orderId, o.email, canWork(o,user) ? o.handoff?.email : "", specFor(o), o.execution?.receipt].join(" ").toLowerCase().includes(needle));
+        [o.orderId, o.email, specFor(o), o.execution?.receipt, ...(canWork(o,user) ?
+          [o.handoff?.email, o.redemption?.supplyRef, o.redemption?.reference] : [])].join(" ").toLowerCase().includes(needle));
       const held = pinned && jobs.find(o => o.orderId === active);
       if (!held) pinned = false;
       if (held && !visible.includes(held)) visible.unshift(held);
@@ -548,6 +559,8 @@ export function mountAdmin(root, options = {}) {
       last = fingerprint;
       ticket.replaceChildren();
       ticket.dataset.state = current ? taskState(current) : "empty";
+      if (current?.redemption) ticket.dataset.redemption = current.redemption.phase;
+      else delete ticket.dataset.redemption;
       if (!current) {
         const empty = el("div",undefined,"ops-empty");
         empty.innerHTML = '<svg viewBox="0 0 48 48" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M6 26l6-15h24l6 15v11H6zM6 26h12l3 4h6l3-4h12M19 19l4 4 7-7"/></svg>';
@@ -565,6 +578,7 @@ export function mountAdmin(root, options = {}) {
       const prefix = embedded ? "manual-" : "ops-";
       const state = taskState(o), x = o.execution, own = canWork(o,user);
       const handoff = o.handoffRequired ? o.handoff : null;
+      const redemption = o.redemption;
       const targetEmail = own ? handoff?.email : null;
       const subscription = subscriptionLabels[handoff?.subscription] || "待核实";
       const [,tag,tone] = deskPriority(o,user);
@@ -605,6 +619,8 @@ export function mountAdmin(root, options = {}) {
       if (x?.legacy && !done) fact("历史工单","先核查原交易");
       if (x?.channel) fact("办理方式",channelNames[x.channel] || "历史记录");
       if (x?.receipt) fact("渠道单号",x.receipt,x.receipt);
+      if (own && redemption?.supplyRef) fact("渠道发起单号",redemption.supplyRef,redemption.supplyRef);
+      if (own && redemption?.deferredRef) fact("出单方式","顾客兑换后出单");
       const pane = el("section",undefined,"ops-action");
       pane.dataset.tone = tone;
       const tools = el("div",undefined,"ops-tools");
@@ -614,10 +630,12 @@ export function mountAdmin(root, options = {}) {
           if (busy || pending || !b.isConnected || o.orderId !== (embedded ? selected : active)) return;
           const current = items.find(item => item.orderId === o.orderId);
           if (!current || (embedded ? !manualJob(current) : !isJob(current))) return;
+          if (current.execution?.revision !== x?.revision) return;
           const body = { orderId:o.orderId, action:name, ...(name === "confirmed" ? {} : {revision:x?.revision}), ...extra() };
           if (!embedded) pinned = true;
           confirm("manage",body,explain + "\n" + specFor(o) + " · " + money(o.price) +
             (handoff ? "\n办理账号 " + handoff.emailHint + " · " + subscription : "") +
+            (body.supplyRef ? "\n渠道发起单号 " + body.supplyRef : "") +
             "\n工单 " + o.orderId + (body.receipt || x?.receipt ? "\n渠道单号 " + (body.receipt || x.receipt) : ""));
         },cls);
         b.dataset.op = name;
@@ -668,7 +686,7 @@ export function mountAdmin(root, options = {}) {
         route.append(select);
         const check = el("label",undefined,"ops-check");
         const verified = el("input"); verified.type="checkbox"; verified.id = prefix + "verified";
-        check.append(verified,el("span",handoff ? "已核对本人授权、套餐、账单地区与渠道预检结果" : "已向客户核对本人账号、授权、套餐及适用地区"));
+        check.append(verified,el("span",handoff ? "已核对办理账号、套餐与适用地区，渠道支持本人办理" : "已向客户核对本人账号、授权、套餐及适用地区"));
         pane.append(route,check);
         const go = action("prepare","生成办理单","核对无误并锁定这笔办理单？这一步不会向渠道下单。",()=>({verified:verified.checked,channel:select.value}));
         go.disabled = true;
@@ -676,6 +694,51 @@ export function mountAdmin(root, options = {}) {
         select.onchange = () => { verified.checked = false; go.disabled = true; };
         tools.append(copy("复制核对话术",handoff ? "您好，请确认 " + handoff.emailHint + " 的订阅情况，以及 " +
           specFor(o) + " 是否正确。如需更正，请在原订单内修改。登录或验证请本人完成，切勿分享登录凭据。" : contactText));
+      } else if (redemption && state === "hold" && !x.receipt) {
+        tip("先查原单，再继续", "确认授权和渠道办理进度，排除异常后从暂停处继续。已关联的发起单会保留，请勿重复下单。");
+        action("resume","恢复办理","已查清原单并排除异常，继续这笔办理？");
+      } else if (state === "started" && redemption?.phase === "reserve") {
+        tip("在渠道发起本人办理", "按本单规格发起一次本人授权或自助兑换。若渠道要求客服代收登录凭据，请暂停办理。");
+        const field = el("label","渠道发起单号");
+        const supply = el("input");
+        supply.id = prefix + "supply-ref";
+        supply.autocomplete = "off";
+        supply.spellcheck = false;
+        supply.placeholder = "6–32 位业务编号，至少含一位数字";
+        field.append(supply);
+        pane.append(field,el("small","仅填可查单的业务编号。请勿粘贴兑换码、卡号、链接或账号凭据。"));
+        const bind = action("reserve","关联渠道原单","确认发起单与本次办理一致？关联后将锁定发起单号。",
+          () => ({supplyRef:supply.value.trim()}));
+        const deferred = action("reserve","兑换后才出单号","确认渠道已经发起，且顾客兑换后才生成业务单号？请保留渠道原记录，核验时需逐项比对。",
+          () => ({supplyRef:null,verified:true}),"secondary");
+        deferred.dataset.op = "defer-reference";
+        supply.oninput = () => {
+          const value = supply.value.trim();
+          deferred.disabled = !!value;
+          bind.disabled = !serialPattern.test(value) || /cdk[-_]|zc[-_]|jwt/i.test(value) ||
+            /^[A-Za-z0-9]{4,8}(?:-[A-Za-z0-9]{4,8}){2,}$/.test(value) ||
+            value.replaceAll("-","").toLowerCase() === o.orderId.replaceAll("-","").toLowerCase();
+          supply.setAttribute("aria-invalid",String(!!value && bind.disabled));
+        };
+        supply.oninput();
+      } else if (state === "started" && ["reserved","sent"].includes(redemption?.phase)) {
+        const waiting = redemption.phase === "sent";
+        const note = "您好，您购买的 " + specFor(o) + " 已进入办理。请核实本单的渠道通知，在自己的设备上完成授权或兑换。" +
+          "完成后请回到 FrameAI「我的订单」尾号 " + o.orderId.slice(-6) +
+          "，填写渠道结果页的业务单号。不要发送任何密码、验证码或登录凭据。\nhttps://ai.thelinkfx.com/?orders=1";
+        if (waiting) {
+          tip("等待顾客回填", "顾客本人完成操作并回填业务单号后，本页会提醒你核查原单。未收到通知时请核对联系邮箱，勿重复发起。");
+        } else {
+          tip("通知顾客本人操作", "通过渠道发送本人操作邀请，并用下单联系邮箱告知顾客如何回填。下方按钮仅记录已通知，不会自动发送邮件。");
+          const check = el("label",undefined,"ops-check");
+          const sent = el("input"); sent.type = "checkbox"; sent.id = prefix + "sent";
+          check.append(sent,el("span","已核对收件人，并发出本单的本人操作指引"));
+          pane.append(check);
+          const record = action("sent","已通知，开放回填","确认顾客已获本人操作指引？原订单将开放业务单号回填。");
+          sent.onchange = () => { record.disabled = !sent.checked || !(redemption.supplyRef || redemption.deferredRef); };
+          sent.onchange();
+        }
+        tools.append(copy("复制联系邮箱",o.email),copy("复制回填指引",note));
       } else if (state === "submitted" && x.receipt) {
         tip("核查会员是否到账","已登记原渠道单号。请核实客户对应套餐已经生效，再确认交付。");
         const entitlement = el("input");
@@ -699,36 +762,61 @@ export function mountAdmin(root, options = {}) {
           region: "请核对原账号适用地区与订单规格，不匹配时联系客户处理。",
           rejected: "核实渠道的拒绝原因及扣款结果。未受理时不能确认交付。",
         };
-        tip(reconcile ? "核对原渠道记录" : "办理单已锁定",
+        if (redemption) {
+          tip("核对渠道原单", (redemption.deferredRef ? "在渠道后台查找本次兑换记录，" : "请按发起单号查询渠道后台，") +
+            "核对顾客、套餐、授权与受理结果。只录入渠道实际返回的业务单号，若不一致，请联系顾客更正。");
+          pane.append(el("div","顾客回填 · 待核实　" + (redemption.reference || "待更新"),"ops-returned-ref"));
+        } else tip(reconcile ? "核对原渠道记录" : "办理单已锁定",
           reconcile ? hints[x.reason] || "只查询原交易。核实已受理后登记原渠道单号，不要再次发起充值。" :
           "在有权限的渠道人工办理一次，再把渠道单号填回这里。生成办理单不会自动充值。");
         const packet = specFor(o) + (handoff ? "\n办理账号 " + handoff.emailHint + " · 顾客填写 " + subscription : "") +
           "\n工单号 " + o.orderId;
-        if (!reconcile) pane.append(el("div",packet,"ops-handoff"), copy("复制办理单",packet));
+        if (!reconcile && !redemption) pane.append(el("div",packet,"ops-handoff"), copy("复制办理单",packet));
         const field = el("label",reconcile ? "原渠道单号" : "渠道单号");
         const serial = el("input");
         serial.id = prefix + "receipt";
         serial.autocomplete = "off";
         serial.spellcheck = false;
         serial.placeholder = "6–32 位业务编号，至少含一位数字";
-        const match = embedded ? null : suggested.get(o.orderId);
+        const match = embedded || redemption ? null : suggested.get(o.orderId);
         if (match) {
           serial.value = match.receipt;
           pane.append(badge("已匹配回执 · 请核实","blue"));
         }
         field.append(serial);
         pane.append(field,el("small","仅填业务单号。勿填卡号、验证码或登录凭据。"));
+        const matched = el("input");
+        if (redemption) {
+          const check = el("label",undefined,"ops-check");
+          matched.type = "checkbox"; matched.id = prefix + "matched-ref";
+          check.append(matched,el("span","已独立核对渠道原记录与业务单，账号及套餐一致，渠道已受理"));
+          pane.append(check);
+        }
         const save = action("submitted",reconcile ? "已核实原单，恢复验收" : "登记受理回执",
           reconcile ? "确认已核实原交易受理，且异常已排除？" : "确认渠道已受理此单？登记回执后，仍需核实权益到账。",
-          ()=>({receipt:serial.value.trim()}));
-        serial.oninput = () => {
+          ()=>({receipt:serial.value.trim(), ...(redemption ? {verified:matched.checked} : {})}));
+        matched.onchange = serial.oninput = () => {
           const value = serial.value.trim();
-          save.disabled = !serialPattern.test(value) || !!(x.receipt && value !== x.receipt);
-          serial.setAttribute("aria-invalid",String(!!value && save.disabled));
+          const invalid = !serialPattern.test(value) || !!(x.receipt && value !== x.receipt) ||
+            !!(redemption && (!(redemption.supplyRef || redemption.deferredRef) || value.toUpperCase() !== redemption.reference?.toUpperCase()));
+          save.disabled = invalid || !!(redemption && !matched.checked);
+          serial.setAttribute("aria-invalid",String(!!value && invalid));
         };
         serial.oninput();
       }
       pane.append(tools);
+      if (own && redemption && !done && o.service.startsWith("chatgpt-")) {
+        const help = el("div",undefined,"ops-channel");
+        for (const [label,url] of [["打开 Zovo 办理台 ↗","https://zovocard.com/developer/gpt-direct"],
+            ["发码及查单说明 ↗","https://help.zovocard.com/zhcn/help/cdk/"]]) {
+          const link = el("a",label);
+          link.href = url;
+          link.target = "_blank";
+          link.rel = "noopener noreferrer";
+          help.append(link);
+        }
+        pane.append(help);
+      }
       if (own && ["started","submitted"].includes(state)) {
         const problem = el("details",undefined,"ops-more");
         problem.append(el("summary","遇到问题，暂停办理"));
@@ -759,6 +847,8 @@ export function mountAdmin(root, options = {}) {
         for (const prefix of ["ops", "manual"]) {
           q("#" + prefix + "-verified")?.onchange();
           q("#" + prefix + "-entitlement")?.onchange();
+          q("#" + prefix + "-supply-ref")?.oninput();
+          q("#" + prefix + "-sent")?.onchange();
           q("#" + prefix + "-receipt")?.oninput();
         }
       },
@@ -1100,6 +1190,9 @@ export function mountAdmin(root, options = {}) {
       if (endpoint === "manage" && deliveryActions.has(body.action)) {
         success = {
           prepare: "办理单已锁定。请在渠道人工办理，保留业务单号。",
+          reserve: body.supplyRef ? "已关联原单。请通过渠道通知顾客本人操作。" : "已记录兑换后出单。请通知顾客本人操作。",
+          sent: "原订单已开放业务单号回填。",
+          resume: "已恢复原单，继续办理前请核对进度。",
           confirmed: "已接单。请核对经办人和商品后办理。",
           takeover: "已接管。先和原经办人核对进度，避免重复办理。",
           submitted: "已记录提交，请核对原渠道结果。",
@@ -1182,6 +1275,8 @@ export function mountAdmin(root, options = {}) {
           }
         }
         if (o.supportRequested) keys.push(o.orderId + ":support");
+        if (canWork(o,user) && o.redemption?.phase === "reported" && o.execution?.state === "started")
+          keys.push(o.orderId + ":report:" + o.redemption.revision);
         if (o.handoffRequired && o.handoff && ["paid", "processing"].includes(o.stage))
           keys.push(o.orderId + ":handoff:" + o.handoff.revision);
         else if (o.accountTarget === "same" && ["paid", "processing"].includes(o.stage))

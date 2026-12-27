@@ -29,7 +29,7 @@ DESKTOP_SERVICE_IDS = SERVICE_IDS
 SERVICE_IDS = (*DESKTOP_SERVICE_IDS, "registration-help")
 GUIDANCE_IDS = {"install", "setup", "registration-help"}
 SERVICES = {service: (service, {"install": 29, "setup": 59, "registration-help": 10}.get(service)) for service in SERVICE_IDS}
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 MEMBERSHIPS = set(SERVICE_IDS) - GUIDANCE_IDS - {"codex-credits"}
 CHATGPT_MEMBERSHIPS = {"chatgpt-plus", "chatgpt-pro-100", "chatgpt-pro-200", "chatgpt-pro-500", "chatgpt-go"}
 REGIONS = ("US", "PH", "CL", "JP", "EG", "DE", "MX", "SE")
@@ -345,6 +345,12 @@ class Store:
                     subscription TEXT NOT NULL CHECK(subscription IN ('inactive','active','unknown')),
                     revision INTEGER NOT NULL CHECK(typeof(revision)='integer' AND revision>=1),
                     submitted_at INTEGER NOT NULL)""")
+            if version < 12:
+                db.execute("""CREATE TABLE order_redemption (
+                    order_id TEXT PRIMARY KEY REFERENCES orders(order_id) ON DELETE CASCADE,
+                    phase TEXT NOT NULL CHECK(phase IN ('reserve','reserved','sent','reported','verified','done')),
+                    supply_ref TEXT COLLATE NOCASE UNIQUE,
+                    reference TEXT)""")
             if [tuple(row) for row in db.execute("PRAGMA integrity_check")] != [("ok",)]:
                 raise sqlite3.IntegrityError("database integrity check failed")
             if db.execute("PRAGMA foreign_key_check").fetchone() is not None:
@@ -1130,6 +1136,61 @@ class Store:
                 self.audit(db, "owner", "handoff", row["order_id"])
         return self.progress({"orderId": value["orderId"], "action": "read"}, owner)
 
+    @staticmethod
+    def _business_reference(value, order_id):
+        if (not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{5,31}", value)
+                or not re.search(r"[0-9]", value)
+                or re.search(r"(?i)(?:sk[-_]|token|secret|password|bearer|session|cookie|api[-_]?key|cdk[-_]|zc[-_]|jwt)", value)
+                or value.replace('-', '').lower() == order_id.replace('-', '').lower()
+                or re.fullmatch(r"[A-Za-z0-9]{4,8}(?:-[A-Za-z0-9]{4,8}){2,}", value)):
+            raise PortalError(400, "invalid_reference")
+        return value
+
+    def _redemption_fields(self, db, row, *, viewer=None):
+        item = db.execute("SELECT * FROM order_redemption WHERE order_id=?", (row["order_id"],)).fetchone()
+        if not item:
+            return {}
+        result = {"phase": item["phase"], "revision": self._execution_fields(db, row["order_id"])["execution"]["revision"]}
+        if item["reference"]:
+            result["referenceHint"] = item["reference"][:2] + "***" + item["reference"][-2:]
+        operator = self._operator_fields(db, row["order_id"], row["stage"])["operator"]
+        if viewer and row["stage"] == "processing" and operator and viewer.lower() == operator.lower():
+            if item["supply_ref"]:
+                result["supplyRef"] = item["supply_ref"]
+            elif item["phase"] != "reserve":
+                result["deferredRef"] = True
+            if item["reference"]:
+                result["reference"] = item["reference"]
+        return {"redemption": result}
+
+    def redeem_report(self, value, owner):
+        fields(value, ("orderId", "action", "reference", "revision"))
+        if value["action"] != "redeem_report" or not isinstance(value["orderId"], str):
+            raise PortalError(400, "invalid_request")
+        reference = self._business_reference(value["reference"], value["orderId"])
+        if type(value["revision"]) is not int or value["revision"] < 0:
+            raise PortalError(400, "invalid_execution")
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = self._order(db, value["orderId"])
+            binding = db.execute("SELECT user_id FROM portal_order_owners WHERE order_id=?", (row["order_id"],)).fetchone()
+            if not binding or binding[0] != owner:
+                raise OrderNotFound()
+            if db.execute("SELECT 1 FROM orders WHERE replace(order_id,'-','')=? COLLATE NOCASE", (reference.replace('-', ''),)).fetchone():
+                raise PortalError(400, "invalid_reference")
+            item = db.execute("SELECT * FROM order_redemption WHERE order_id=?", (row["order_id"],)).fetchone()
+            execution = self._execution_fields(db, row["order_id"])["execution"]
+            if (row["stage"] != "processing" or row["_payment_state"] != "paid" or not item
+                    or item["phase"] not in ("sent", "reported") or execution["state"] != "started"):
+                raise PortalError(409, "redemption_conflict")
+            if value["revision"] != execution["revision"]:
+                raise PortalError(409, "stale_order")
+            if item["reference"] != reference:
+                db.execute("UPDATE order_redemption SET phase='reported',reference=? WHERE order_id=?", (reference, row["order_id"]))
+                db.execute("UPDATE order_execution SET revision=revision+1,updated_at=? WHERE order_id=?", (int(time.time()), row["order_id"]))
+                self.audit(db, "owner", "redeem_report", row["order_id"])
+        return self.progress({"orderId": value["orderId"], "action": "read"}, owner)
+
     def progress(self, value, owner=None):
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -1182,6 +1243,7 @@ class Store:
                 if not self._handoff_required(db, row):
                     result.update(self._target_fields(db, row))
                 result.update(self._handoff_fields(db, row, customer=True))
+                result.update(self._redemption_fields(db, row))
             return result
 
     @staticmethod
@@ -1218,20 +1280,52 @@ class Store:
             "receipt": (row["receipt"] or "") if row else "", "reason": row["reason"] if row else "",
             "updatedAt": row["updated_at"] if row else 0, "legacy": bool(row and not row["channel"] and row["state"] != "ready")}}
 
-    def _execute(self, db, order_id, action, revision, channel, verified, receipt, reason):
+    def _execute(self, db, order_id, action, revision, channel, verified, receipt, reason, supply_ref=None):
         execution = self._execution_fields(db, order_id)["execution"]
         if type(revision) is not int or revision < 0:
             raise PortalError(400, "invalid_execution")
         if revision != execution["revision"]:
             raise PortalError(409, "stale_order")
         state = execution["state"]
-        if action == "prepare":
+        redemption = db.execute("SELECT * FROM order_redemption WHERE order_id=?", (order_id,)).fetchone()
+        if action in ("reserve", "sent", "resume"):
+            if not redemption:
+                raise PortalError(409, "redemption_conflict")
+            if action == "resume":
+                if state != "hold":
+                    raise PortalError(409, "execution_conflict")
+                execution.update(state="submitted" if redemption["phase"] == "verified" else "started", reason="")
+            elif state != "started":
+                raise PortalError(409, "execution_conflict")
+            elif action == "reserve":
+                # Some providers issue the first public order number only after
+                # the customer redeems. Never substitute a secret for a reference.
+                if supply_ref is not None or verified is not True:
+                    supply_ref = self._business_reference(supply_ref, order_id)
+                    if db.execute("SELECT 1 FROM orders WHERE replace(order_id,'-','')=? COLLATE NOCASE", (supply_ref.replace('-', ''),)).fetchone():
+                        raise PortalError(400, "invalid_reference")
+                if redemption["phase"] != "reserve":
+                    raise PortalError(409, "redemption_conflict")
+                if db.execute("SELECT 1 FROM order_redemption WHERE supply_ref=? COLLATE NOCASE AND order_id!=?", (supply_ref, order_id)).fetchone():
+                    raise PortalError(409, "supply_conflict")
+                db.execute("UPDATE order_redemption SET phase='reserved',supply_ref=? WHERE order_id=?", (supply_ref, order_id))
+            else:
+                if redemption["phase"] != "reserved":
+                    raise PortalError(409, "redemption_conflict")
+                db.execute("UPDATE order_redemption SET phase='sent' WHERE order_id=?", (order_id,))
+        elif action == "prepare":
             if channel not in ("manual", "partner") or verified is not True:
                 raise PortalError(400, "invalid_execution")
             if state != "ready" or execution["legacy"]:
                 raise PortalError(409, "execution_conflict")
             execution.update(state="started", channel=channel)
         elif action == "submitted":
+            if redemption:
+                self._business_reference(receipt, order_id)
+                if verified is not True:
+                    raise PortalError(400, "verification_required")
+                if redemption["phase"] not in ("reported", "verified") or not redemption["reference"] or redemption["reference"].lower() != receipt.lower():
+                    raise PortalError(409, "redemption_conflict")
             if (not isinstance(receipt, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{5,31}", receipt)
                     or not re.search(r"[0-9]", receipt)
                     or re.search(r"(?i)(?:sk[-_]|token|secret|password|bearer|session|cookie|api[-_]?key)", receipt)):
@@ -1243,6 +1337,8 @@ class Store:
             if db.execute("SELECT 1 FROM order_execution WHERE receipt=? COLLATE NOCASE AND order_id!=?", (receipt, order_id)).fetchone():
                 raise PortalError(409, "receipt_conflict")
             execution.update(state="submitted", receipt=execution["receipt"] or receipt, reason="")
+            if redemption:
+                db.execute("UPDATE order_redemption SET phase='verified' WHERE order_id=?", (order_id,))
         elif action == "hold":
             if reason not in ("account", "region", "balance", "unknown", "rejected"):
                 raise PortalError(400, "invalid_execution")
@@ -1253,6 +1349,10 @@ class Store:
             if state != "submitted" or not execution["receipt"]:
                 raise PortalError(409, "execution_conflict")
             execution.update(state="done")
+            if redemption:
+                if verified is not True or redemption["phase"] != "verified":
+                    raise PortalError(400, "verification_required")
+                db.execute("UPDATE order_redemption SET phase='done' WHERE order_id=?", (order_id,))
         elif action != "takeover":
             raise PortalError(409, "execution_conflict")
         db.execute("""INSERT INTO order_execution VALUES (?,?,?,?,?,?,?)
@@ -1262,7 +1362,7 @@ class Store:
              execution["reason"], int(time.time())))
 
     def mutate(self, order_id, action, amount=None, value=None, actor=None, *, expected_operator=None, _cli=False,
-               revision=None, channel=None, verified=None, receipt=None, reason=None):
+               revision=None, channel=None, verified=None, receipt=None, reason=None, supply_ref=None):
         if action in ("paylink", "paid", "reopen") and (amount is None or not valid_price(amount)):
             raise ValueError("positive whole price required")
         if action == "paylink" and (not isinstance(value, str) or not re.fullmatch(r"https://qr\.alipay\.com/[A-Za-z0-9_-]{6,160}", value)):
@@ -1276,13 +1376,13 @@ class Store:
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             row = self._order(db, order_id)
-            if self._payment_fields(db, order_id) and action not in ("contact", "resolve", "confirmed", "prepare", "done", "submitted", "hold", "takeover"):
+            if self._payment_fields(db, order_id) and action not in ("contact", "resolve", "confirmed", "prepare", "reserve", "sent", "resume", "done", "submitted", "hold", "takeover"):
                 raise ValueError("automatic payment cannot be manually overridden")
             stage = row["stage"]
             target, status = stage, row["status"]
             # Only the restricted CLI retains its historical idempotent updates.
             cli = actor is None or _cli
-            operator_action = action in ("confirmed", "prepare", "done", "submitted", "hold", "takeover")
+            operator_action = action in ("confirmed", "prepare", "reserve", "sent", "resume", "done", "submitted", "hold", "takeover")
             if operator_action and not cli:
                 user = db.execute("SELECT username,role FROM portal_users WHERE username=? AND disabled=0", (actor,)).fetchone()
                 if user is None or user["role"] not in ("staff", "admin"):
@@ -1299,9 +1399,9 @@ class Store:
                     if action == "confirmed" or operator is None or operator.lower() != user["username"].lower():
                         raise PortalError(409, "stale_order")
             membership = row["service"] in MEMBERSHIPS and bool(db.execute("SELECT 1 FROM fulfillments WHERE order_id=?", (order_id,)).fetchone())
-            if (action in ("prepare", "submitted", "hold", "takeover") or (membership and action == "done")) and cli:
+            if (action in ("prepare", "reserve", "sent", "resume", "submitted", "hold", "takeover") or (membership and action == "done")) and cli:
                 raise PortalError(403, "forbidden")
-            if action in ("prepare", "submitted", "hold") or (membership and action in ("done", "takeover")):
+            if action in ("prepare", "reserve", "sent", "resume", "submitted", "hold") or (membership and action in ("done", "takeover")):
                 if (stage != "processing" or not self._execution_fields(db, order_id)
                         or (self._payment_fields(db, order_id).get("paymentState") not in (None, "paid"))):
                     raise PortalError(409, "execution_conflict")
@@ -1313,7 +1413,9 @@ class Store:
                         raise PortalError(409, "subscription_conflict")
                 if action == "done" and db.execute("SELECT 1 FROM order_handoff WHERE order_id=?", (order_id,)).fetchone() and verified is not True:
                     raise PortalError(400, "verification_required")
-                self._execute(db, order_id, action, revision, channel, verified, receipt, reason)
+                self._execute(db, order_id, action, revision, channel, verified, receipt, reason, supply_ref)
+                if action == "prepare" and self._handoff_required(db, row):
+                    db.execute("INSERT INTO order_redemption VALUES (?,'reserve',NULL,NULL)", (order_id,))
             if action in ("paylink", "paid", "reopen") and row["price"] != amount:
                 raise ValueError("price mismatch")
             if action == "paylink":
@@ -1355,7 +1457,7 @@ class Store:
                 if stage == "processing" and cli:
                     return self._admin(row)
                 target, status = "processing", "confirmed"
-            elif action in ("prepare", "submitted", "hold"):
+            elif action in ("prepare", "reserve", "sent", "resume", "submitted", "hold"):
                 fulfillment = db.execute("SELECT claimed_at FROM fulfillments WHERE order_id=?", (order_id,)).fetchone()
                 if stage != "processing" or not fulfillment or fulfillment[0] is None:
                     raise ValueError("work state requires a submitted paid membership order in processing")
@@ -1528,6 +1630,9 @@ class Store:
                     if snapshot:
                         item["profit"] = self._profit(snapshot[0])
                 item.update(self._handoff_fields(db, self._order(db, item["orderId"]), customer=user_id is not None, viewer=viewer))
+                item.update(self._redemption_fields(db, self._order(db, item["orderId"]), viewer=viewer if user_id is None else None))
+                if "redemption" in item and "execution" in item and "reference" not in item["redemption"]:
+                    item["execution"]["receipt"] = ""
                 items.append(item)
         return items
 
@@ -1865,6 +1970,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             store.resolve_consultation(value["id"], user["username"])
             return self.send_json(200, {"ok": True})
         if route == "status":
+            if value.get("action") == "redeem_report":
+                return self.send_buyer_json(200, store.redeem_report(value, user["user_id"]))
             if value.get("action") == "handoff":
                 return self.send_buyer_json(200, store.handoff(value, user["user_id"]))
             fields(value, ("orderId", "action"))
@@ -1895,9 +2002,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             fields(value, ("wechat", "email"))
             store.set_contact(value["wechat"], value["email"], user["username"])
         elif route == "manage":
-            fields(value, ("orderId", "action"), ("amount", "value", "expectedOperator", "revision", "channel", "verified", "receipt", "reason"))
+            fields(value, ("orderId", "action"), ("amount", "value", "expectedOperator", "revision", "channel", "verified", "receipt", "reason", "supplyRef"))
             action = value["action"]
-            if not isinstance(action, str) or action not in ("quote", "paylink", "paid", "reopen", "confirmed", "prepare", "done", "submitted", "hold", "takeover", "cancelled", "resolve", "recheck"):
+            if not isinstance(action, str) or action not in ("quote", "paylink", "paid", "reopen", "confirmed", "prepare", "reserve", "sent", "resume", "done", "submitted", "hold", "takeover", "cancelled", "resolve", "recheck"):
                 raise PortalError(400, "invalid_action")
             if not isinstance(value["orderId"], str):
                 raise PortalError(400, "invalid_request")
@@ -1906,10 +2013,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 allowed.add("expectedOperator")
                 if value.get("expectedOperator") is not None and not isinstance(value["expectedOperator"], str):
                     raise PortalError(400, "invalid_request")
-            if action in ("prepare", "submitted", "hold", "done", "takeover"):
+            if action in ("prepare", "reserve", "sent", "resume", "submitted", "hold", "done", "takeover"):
                 allowed.update({"prepare": {"revision", "channel", "verified"},
+                    "reserve": {"revision", "supplyRef"}, "sent": {"revision"}, "resume": {"revision"},
                     "submitted": {"revision", "receipt"}, "hold": {"revision", "reason"},
                     "done": set(), "takeover": set()}[action])
+                if action == "reserve" and value.get("supplyRef") is None and value.get("verified") is True:
+                    allowed.add("verified")
+                if action == "submitted" and "verified" in value:
+                    allowed.add("verified")
                 # Completion and takeover retain ordinary-order compatibility.
                 # The store enforces a revision for membership execution.
                 if action in ("done", "takeover") and "revision" in value:
@@ -1927,12 +2039,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     store.mutate(value["orderId"], action, value.get("amount"), value.get("value"), user["username"],
                                  expected_operator=value.get("expectedOperator"), revision=value.get("revision"),
                                  channel=value.get("channel"), verified=value.get("verified"),
-                                 receipt=value.get("receipt"), reason=value.get("reason"))
+                                 receipt=value.get("receipt"), reason=value.get("reason"), supply_ref=value.get("supplyRef"))
             except sqlite3.IntegrityError:
                 raise PortalError(409, "request_conflict") from None
-            item = next((item for item in store.portal_orders() if item["orderId"] == value["orderId"]), None)
+            item = next((item for item in store.portal_orders(viewer=user["username"]) if item["orderId"] == value["orderId"]), None)
             if item and "execution" in item:
-                return self.send_json(200, {"ok": True, "execution": item["execution"]})
+                return self.send_json(200, {"ok": True, "execution": item["execution"], **({"redemption": item["redemption"]} if "redemption" in item else {})})
         return self.send_json(200, {"ok": True})
 
 

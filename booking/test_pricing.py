@@ -131,6 +131,7 @@ class PricingTests(StoreFixture, unittest.TestCase):
         with self.store.connection() as db:
             for table in ('order_profit_snapshots', 'private_regional_costs', 'private_pricing_settings'):
                 db.execute('DROP TABLE '+table)
+            db.execute('DROP TABLE IF EXISTS order_redemption')
             db.execute('DROP TABLE IF EXISTS order_handoff')
             db.execute('DROP TABLE IF EXISTS order_execution')
             db.execute('PRAGMA user_version=7')

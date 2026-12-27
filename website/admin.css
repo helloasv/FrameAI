@@ -233,6 +233,11 @@ body:has(#admin[data-view]) .topbar {
 .ops-action[data-tone="blue"] { border-color: #dce6ec; background: #f1f6f9; }
 .ops-action[data-tone="gray"] { border-color: #e1e6df; background: #f5f7f2; }
 .ops-action h3 { margin: 0 0 8px; color: #3c5c43; font-size: 14px; font-weight: 650; }
+.ops-returned-ref { margin: 0 0 14px; padding: 10px 12px; border-radius: 8px; background: #fffefa; color: #204b43; font-size: 13px; font-weight: 600; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.ops-action small + .ops-check { margin-top: 14px; }
+.ops-ticket[data-redemption] .ops-action p { color: #52645d; }
+.ops-channel { display: flex; flex-wrap: wrap; gap: 8px 18px; border-top: 1px solid #dce4df; margin-top: 15px; padding-top: 12px; }
+.ops-channel a { color: #245e52; font-size: 12px; text-underline-offset: 3px; }
 .ops-action p { margin: 0 0 16px; color: #81917a; font-size: 12px; line-height: 1.85; }
 .ops-action label { margin-bottom: 14px; color: #677b60; font-size: 11px; font-weight: 500; }
 .ops-action :is(input, select) { padding: 10px 11px; font-size: 12px; border-color: #d6e1cf; border-radius: 6px; background: #fffefa; }

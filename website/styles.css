@@ -1150,3 +1150,9 @@ details a {
 @media (max-width: 780px) {
   .product-info { margin: 20px 9px 5px; padding-top: 20px; border-top: 1px solid var(--line); }
 }
+
+#redemption-form { display: grid; gap: 12px; margin-block: 16px; }
+#redemption-form button { justify-self: start; }
+#redemption-form .hint { margin: 0; }
+.redemption-steps { padding-left: 22px; font-size: 14px; line-height: 1.8; }
+.redemption-steps li + li { margin-top: 6px; }

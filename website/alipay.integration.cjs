@@ -7,6 +7,7 @@ const {randomUUID} = require("node:crypto");
 const {join} = require("node:path");
 const {pathToFileURL} = require("node:url");
 const {JSDOM} = require("jsdom");
+const {createChannelMock} = require("./test-support/channel-mock.cjs");
 const nativeFetch = globalThis.fetch;
 const transport = (url,options) => {
   const target=new URL(url);
@@ -34,7 +35,7 @@ async function scenario() {
     assert.ok(!line.done, "offline Python fixture stopped");
     return JSON.parse(line.value);
   }
-  let browser,desk,workbench;
+  let browser,desk,workbench,channel;
   try {
     const {port,origin,invite}=await request();
     assert.ok(Number.isInteger(port)&&port>0&&port<65536);
@@ -139,9 +140,51 @@ async function scenario() {
     openOrder();
     assert.ok(!admin("#paid-form")&&!admin("#paylink-form"));
     await staff.api("manage",{orderId:id,action:"confirmed"});
-    await staff.api("manage",{orderId:id,action:"prepare",revision:0,channel:"manual",verified:true});
-    await staff.api("manage",{orderId:id,action:"submitted",revision:1,receipt:"SYNTHETIC001"});
-    await staff.api("manage",{orderId:id,action:"done",revision:2,verified:true});
+    const assignedOrder=async()=> (await staff.api("queue")).items.find(row=>row.orderId===id);
+    const manage=async(action,extra={})=>staff.api("manage",{orderId:id,action,revision:(await assignedOrder()).execution?.revision || 0,...extra});
+    await manage("prepare",{channel:"partner",verified:true});
+    channel=await createChannelMock();
+    const assigned=await assignedOrder();
+    const channelOrder={orderId:id,email:assigned.handoff.email,plan:assigned.service,
+      region:assigned.fulfillment.region,purpose:assigned.fulfillment.purpose};
+    assert.equal((await channel.operator("/preflight",channelOrder)).eligible,false,"payment does not authorize provider access");
+    const {supplyRef}=await channel.operator("/reserve",channelOrder);
+    await manage("reserve",{supplyRef:null,verified:true});
+    assert.equal((await assignedOrder()).redemption.deferredRef,true);
+    await channel.operator("/invite",{...channelOrder,supplyRef});
+    await manage("sent");
+    const sentStatus=await buyer.api("status",{orderId:id,action:"read"});
+    assert.equal(sentStatus.redemption.phase,"sent");
+    const {reference}=await channel.owner("/owner/approve",{...channelOrder,ownerConsent:true});
+    assert.equal((await channel.operator("/preflight",{...channelOrder,region:"WRONG"})).eligible,false);
+    assert.equal((await channel.operator("/preflight",{...channelOrder,plan:"WRONG"})).eligible,false);
+    assert.equal((await channel.operator("/preflight",channelOrder)).state,"insufficient_funds");
+    await channel.operator("/submit",channelOrder,409);
+    assert.equal(channel.submissions,0);
+    channel.fund();
+    assert.equal((await channel.operator("/preflight",channelOrder)).state,"ready");
+    await workbench.refresh();
+    const reportAlerts=notifications.length;
+    const reported=await buyer.api("status",{orderId:id,action:"redeem_report",reference,revision:sentStatus.redemption.revision});
+    assert.equal(reported.redemption.phase,"reported");
+    assert.ok(!JSON.stringify(reported).includes(reference),"buyer reference stays masked");
+    await workbench.refresh();
+    await workbench.refresh();
+    assert.equal(notifications.length,reportAlerts+1,"buyer report alerts staff once");
+    assert.equal((await assignedOrder()).redemption.reference,reference);
+    assert.equal((await channel.operator("/submit",channelOrder,504)).state,"timeout_after_acceptance");
+    const accepted=await channel.operator("/status",{orderId:id});
+    assert.equal(accepted.state,"pending");
+    assert.equal(accepted.benefitGranted,false);
+    assert.equal((await channel.operator("/submit",channelOrder)).duplicate,true);
+    assert.equal(channel.submissions,1,"retry recovers original supplier order");
+    await manage("submitted",{receipt:accepted.receipt,verified:true});
+    await manage("hold",{reason:"unknown"});
+    await manage("submitted",{receipt:accepted.receipt,verified:true});
+    assert.equal((await channel.operator("/status",{orderId:id})).benefitGranted,false);
+    channel.grant(id,accepted.receipt);
+    assert.equal((await channel.operator("/status",{orderId:id})).benefitGranted,true);
+    await manage("done",{verified:true});
     await callback(payment.body,true);
     assert.equal(await stage(),"done");
     assert.equal((await request({op:"counts",id})).verified,1);
@@ -155,8 +198,9 @@ async function scenario() {
     assert.equal((await request({op:"counts",id:again})).verified,1);
     await workbench.refresh();
     assert.match(admin("#recharge-todo").textContent,/1 笔/);
-    console.log("Offline Alipay checkout passed: signed precreate, QR SVG, merchant and amount checks, repeated callback, customer auto-refresh, one staff notification, automatic paid handoff before manual fulfilment, late replay and signed query recovery.");
+    console.log("Offline Alipay checkout passed: signed precreate, QR SVG, merchant and amount checks, repeated callback, customer auto-refresh, one staff notification, automatic paid handoff, reserved manual invitation and buyer reference report, synthetic independent approval and original-order recovery, verified entitlement, late replay and signed query recovery.");
   } finally {
+    await channel?.close();
     workbench?.destroy();
     desk?.window.close();browser?.window.close();
     child.stdin.end(JSON.stringify({op:"stop"})+"\n");

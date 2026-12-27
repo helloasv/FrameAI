@@ -50,6 +50,7 @@ async function scenario() {
     const sent=[];
     const handoffRequests=[];
     const paymentRequests=[];
+    const redemptionRequests=[];
     function client() {
       let cookie="";
       async function fetch(path,options={}) {
@@ -60,6 +61,7 @@ async function scenario() {
         headers.set("X-FrameAI-Client-IP","192.0.2.32");
         if(path.endsWith("/purchase"))sent.push(JSON.parse(options.body));
         if(path.endsWith("/status") && JSON.parse(options.body || "{}").action === "handoff")handoffRequests.push(JSON.parse(options.body));
+        if(path.endsWith("/status") && JSON.parse(options.body || "{}").action === "redeem_report")redemptionRequests.push(JSON.parse(options.body));
         if(path.endsWith("/payment-code"))paymentRequests.push(JSON.parse(options.body));
         const res=await transport(base+path,{...options,headers,redirect:"error"});
         const issued=res.headers.get("set-cookie");
@@ -314,24 +316,26 @@ async function scenario() {
     assert.ok(!JSON.stringify(notifications).includes("@example.invalid"));
     let receipt;
     const action = name => admin('#ops-ticket [data-op="'+name+'"]');
-    async function operate(name,state,internal) {
+    async function operate(name,state,internal,phase) {
       await until(()=>action(name) && !action(name).disabled,"enabled staff action "+name);
       action(name).click();
       await until(()=>admin("#confirm-yes") && !admin("#confirm-yes").disabled,"staff confirmation "+name);
       admin("#confirm-yes").click();
-      await until(()=>admin('#ops-ticket[data-state="'+state+'"]'),"staff accepted "+name);
+      await until(()=>admin('#ops-ticket[data-state="'+state+'"]') && (!phase || admin("#ops-ticket").dataset.redemption===phase),"staff accepted "+name);
       const next=state==="done"?"done":"processing";
       assert.equal(await stage(),next);
       const progress=(await staff.api("queue")).items.find(x=>x.orderId===id);
       assert.equal(progress.workState,internal);
       assert.ok(progress.operator);
-      if(["submitted","hold","done"].includes(state)) assert.equal(progress.execution.receipt,receipt,"original channel receipt persists");
+      if(["submitted","hold"].includes(state)) assert.equal(progress.execution.receipt,receipt,"original channel receipt persists while assigned work is active");
+      if(state==="done") assert.equal(progress.execution.receipt,"","closed work masks the internal reference");
       const publicOrder=(await buyer.api("orders")).items.find(x=>x.orderId===id);
       assert.equal(publicOrder.stage,next);
       assert.ok(!("operator" in publicOrder) && !("workState" in publicOrder) && !("execution" in publicOrder));
-      assert.ok(!JSON.stringify(publicOrder).includes(receipt),"buyer cannot read the internal channel receipt");
+      if(receipt) assert.ok(!JSON.stringify(publicOrder).includes(receipt),"buyer cannot read the internal channel receipt");
       const publicStatus=await buyer.api("status",{orderId:id,action:"read"});
-      assert.ok(!("execution" in publicStatus) && !JSON.stringify(publicStatus).includes(receipt));
+      assert.ok(!("execution" in publicStatus));
+      if(receipt) assert.ok(!JSON.stringify(publicStatus).includes(receipt),"candidate supplier reference is masked");
       assert.equal(publicStatus.deliveryState,state);
       assert.ok(!JSON.stringify([publicOrder,publicStatus]).includes(targetEmail));
       el('[data-go="refresh"]').click();
@@ -346,7 +350,32 @@ async function scenario() {
       region:assigned.fulfillment.region,purpose:assigned.fulfillment.purpose};
     assert.notEqual(assigned.email,channelOrder.email,"contact address must not substitute for target account");
     assert.equal((await channel.operator("/preflight",channelOrder)).eligible,false,"payment does not authorize another account");
-    await channel.owner("/owner/approve",{orderId:id,email:targetEmail,plan:"chatgpt-plus",region:"US",purpose:"renew",ownerConsent:true});
+    admin("#ops-channel").value="partner";
+    admin("#ops-channel").dispatchEvent(new desk.window.Event("change",{bubbles:true}));
+    const verified=admin("#ops-verified");
+    assert.ok(verified && !verified.disabled,"staff must explicitly verify eligibility");
+    verified.checked=true;
+    verified.dispatchEvent(new desk.window.Event("change",{bubbles:true}));
+    await operate("prepare","started","claimed","reserve");
+    assert.equal((await buyer.api("status",{orderId:id,action:"read"})).handoffEditable,false);
+    const reserved=await channel.operator("/reserve",channelOrder);
+    const supplyRef=reserved.supplyRef;
+    const supplyInput=admin("#ops-supply-ref");
+    assert.ok(supplyInput && !supplyInput.disabled);
+    supplyInput.value=supplyRef;
+    supplyInput.dispatchEvent(new desk.window.Event("input",{bubbles:true}));
+    await operate("reserve","started","claimed","reserved");
+    await channel.operator("/invite",{...channelOrder,supplyRef});
+    const sentCheck=admin("#ops-sent");
+    assert.ok(sentCheck && !sentCheck.disabled);
+    sentCheck.checked=true;
+    sentCheck.dispatchEvent(new desk.window.Event("change",{bubbles:true}));
+    await operate("sent","started","claimed","sent");
+    const sentStatus=await buyer.api("status",{orderId:id,action:"read"});
+    assert.equal(sentStatus.redemption.phase,"sent");
+    assert.ok(Number.isInteger(sentStatus.redemption.revision));
+    const {reference}=await channel.owner("/owner/approve",{orderId:id,email:targetEmail,plan:"chatgpt-plus",region:"US",purpose:"renew",ownerConsent:true});
+    assert.notEqual(reference,supplyRef);
     assert.equal((await channel.operator("/preflight",{...channelOrder,region:"PH"})).eligible,false);
     assert.equal((await channel.operator("/preflight",{...channelOrder,plan:"chatgpt-pro"})).eligible,false);
     assert.equal((await channel.operator("/preflight",channelOrder)).state,"insufficient_funds");
@@ -354,14 +383,26 @@ async function scenario() {
     assert.equal(channel.submissions,0,"insufficient funds cannot submit");
     channel.fund();
     assert.equal((await channel.operator("/preflight",channelOrder)).state,"ready");
-    admin("#ops-channel").value="partner";
-    admin("#ops-channel").dispatchEvent(new desk.window.Event("change",{bubbles:true}));
-    const verified=admin("#ops-verified");
-    assert.ok(verified && !verified.disabled,"staff must explicitly verify eligibility");
-    verified.checked=true;
-    verified.dispatchEvent(new desk.window.Event("change",{bubbles:true}));
-    await operate("prepare","started","claimed");
-    assert.equal((await buyer.api("status",{orderId:id,action:"read"})).handoffEditable,false);
+
+    el('[data-go="refresh"]').click();
+    await until(()=>el('#redemption-form input[name=reference]') && idle(),"buyer supplier-reference report form");
+    el('#redemption-form input[name=reference]').value=reference;
+    el('#redemption-form button[type=submit]').click();
+    await until(()=>redemptionRequests.length===1 && idle(),"buyer supplier-reference report accepted");
+    const reported=await buyer.api("status",{orderId:id,action:"read"});
+    assert.equal(reported.redemption.phase,"reported");
+    assert.deepEqual(redemptionRequests,[{orderId:id,action:"redeem_report",reference,revision:sentStatus.redemption.revision}]);
+    assert.ok(!JSON.stringify(reported).includes(reference),"reported supplier reference stays masked for buyer");
+    const beforeReport=notifications.length;
+    await workbench.refresh();
+    assert.equal(notifications.length,beforeReport+1,"buyer report alerts assigned staff");
+    await workbench.refresh();
+    assert.equal(notifications.length,beforeReport+1,"buyer report notification is not repeated");
+    const reportedOrder=(await staff.api("queue")).items.find(x=>x.orderId===id);
+    assert.ok(JSON.stringify(reportedOrder).includes(supplyRef),"assigned operator can check buyer reference");
+    assert.equal(reportedOrder.redemption.reference,reference);
+    assert.ok(!JSON.stringify((await owner.api("queue")).items.find(x=>x.orderId===id)).includes(supplyRef),"other operator cannot read candidate reference");
+
     assert.equal((await channel.operator("/submit",channelOrder,504)).state,"timeout_after_acceptance");
     assert.equal(channel.submissions,1);
     const accepted=await channel.operator("/status",{orderId:id});
@@ -377,6 +418,10 @@ async function scenario() {
       assert.ok(input && !input.disabled,"channel receipt is entered in the recharge console");
       input.value=receipt;
       input.dispatchEvent(new desk.window.Event("input",{bubbles:true}));
+      const matched=admin("#ops-matched-ref");
+      assert.ok(matched && !matched.disabled,"receipt must be matched to original supplier order");
+      matched.checked=true;
+      matched.dispatchEvent(new desk.window.Event("change",{bubbles:true}));
     }
     enterReceipt();
     await operate("submitted","submitted","submitted");
@@ -402,12 +447,13 @@ async function scenario() {
     await callback(payment.query,true);
     assert.equal(await stage(),"done");
     const completed=(await staff.api("queue")).items.find(x=>x.orderId===id);
-    assert.equal(completed.execution.receipt,receipt,"payment replay preserves the completed channel transaction");
+    assert.equal(completed.execution.receipt,"","completed queue masks the internal channel reference");
+    assert.equal((await channel.operator("/status",{orderId:id})).receipt,receipt,"payment replay preserves original provider transaction");
     assert.equal(completed.execution.state,"done");
     const audit=await request({op:"counts",id});
     assert.equal(audit.orders,1);
     assert.equal(audit.amount,"180.00");
-    for(const [event,count] of Object.entries({payment_verified:1,auto_submit:1,handoff:1,confirmed:1,prepare:1,submitted:2,hold:1,done:1})) assert.equal(audit.events[event],count,event);
+    for(const [event,count] of Object.entries({payment_verified:1,auto_submit:1,handoff:1,confirmed:1,prepare:1,reserve:1,sent:1,redeem_report:1,submitted:2,hold:1,done:1})) assert.equal(audit.events[event],count,event);
     if(balance) for(const event of ["zpay_balance","zpay_retry"]) assert.equal(audit.events[event],1,event);
     const stale=await buyer.api("purchase",{...sent[0],requestId:randomUUID(),expectedPrice:150,selection:{...sent[0].selection,region:"default"}},409);
     assert.equal(stale.error,"price_changed");
@@ -436,7 +482,7 @@ async function scenario() {
     await callback(coachingPayment.query,true);
     assert.deepEqual(await request({op:"counts",id:coaching.orderId}),{orders:3,amount:"10.00",events:{payment_verified:1,confirmed:1,done:1}});
     assert.equal(await stage(),"done","coaching leaves the membership order unchanged");
-    console.log("Offline ZPAY "+(hosted?"hosted":"mapi")+" passed: customer/admin/staff UI; loopback-only; paid account handoff and privacy; separate synthetic owner approval; plan/region preflight; insufficient funds; accepted timeout and original-order reconcile/dedup; pending to granted; explicit entitlement verification before delivery; callback replay; missed notification; unrelated registration-help ¥10. QR decode: "+(hosted?"button-only hosted checkout":decodeQR?"in-memory ZXing matched exact payment URL":"skipped (enable FRAMEAI_QR_DECODE or FRAMEAI_QR_READER)"));
+    console.log("Offline ZPAY "+(hosted?"hosted":"mapi")+" passed: customer/admin/staff UI; loopback-only; paid account handoff and privacy; reserved external invitation and buyer reference report; separate synthetic owner approval; plan/region preflight; insufficient funds; accepted timeout and original-order reconcile/dedup; pending to granted; explicit entitlement verification before delivery; callback replay; missed notification; unrelated registration-help ¥10. QR decode: "+(hosted?"button-only hosted checkout":decodeQR?"in-memory ZXing matched exact payment URL":"skipped (enable FRAMEAI_QR_DECODE or FRAMEAI_QR_READER)"));
   } finally {
     workbench?.destroy();
     await channel?.close();

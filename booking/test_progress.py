@@ -209,6 +209,7 @@ class ProgressTests(StoreFixture, unittest.TestCase):
             for table in ('fulfillments', 'regional_prices', 'membership_offers', 'payment_intents', 'portal_consultations', 'portal_order_owners', 'portal_sessions', 'portal_invites', 'portal_users', 'portal_contact', 'portal_audit'):
                 db.execute('DROP TABLE ' + table)
             db.execute('DROP TABLE order_progress')
+            db.execute('DROP TABLE IF EXISTS order_redemption')
             db.execute('DROP TABLE IF EXISTS order_handoff')
             db.execute('DROP TABLE IF EXISTS order_execution')
             db.execute('PRAGMA user_version=2')
@@ -233,6 +234,7 @@ class ProgressTests(StoreFixture, unittest.TestCase):
             for table in ('fulfillments', 'regional_prices', 'membership_offers', 'payment_intents', 'portal_consultations', 'portal_order_owners', 'portal_sessions', 'portal_invites', 'portal_users', 'portal_contact', 'portal_audit'):
                 db.execute('DROP TABLE ' + table)
             db.execute('DROP TABLE order_progress')
+            db.execute('DROP TABLE IF EXISTS order_redemption')
             db.execute('DROP TABLE IF EXISTS order_handoff')
             db.execute('DROP TABLE IF EXISTS order_execution')
             db.execute('PRAGMA user_version=2')
@@ -262,6 +264,7 @@ class ProgressTests(StoreFixture, unittest.TestCase):
                 db.execute('DROP TABLE ' + table)
             db.execute('DROP TABLE order_progress')
             db.execute("UPDATE orders SET status='done'")
+            db.execute('DROP TABLE IF EXISTS order_redemption')
             db.execute('DROP TABLE IF EXISTS order_handoff')
             db.execute('DROP TABLE IF EXISTS order_execution')
             db.execute('PRAGMA user_version=2')

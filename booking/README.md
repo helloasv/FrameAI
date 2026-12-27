@@ -1,4 +1,4 @@
-# FrameAI orders · v11
+# FrameAI orders · v12
 
 For an authenticated account without a saved contact address, the purchase endpoint accepts `contactEmail` with the usual order consent. The initial address and order commit together. Checkout cannot overwrite an existing address. Replaying the original request with the same address and request ID returns the original receipt. Login, ownership and legacy lookup rules are unchanged.
 
@@ -6,9 +6,15 @@ Python 3.10+ with local SQLite, bound to 127.0.0.1:18761 behind Nginx. Customers
 
 ## Website accounts and workbench
 
-The v11 recharge desk only lists gateway-confirmed memberships with a completed handoff. Claiming an order checks its stage and requires any associated payment intent to be paid. Unresolved payments and legacy manual orders stay in Orders and Support. A verified membership can be claimed with `confirmed` after customer submission or automatic handoff. Only the assigned operator can advance that order. `prepare` records the manual eligibility check, including buyer authorization and region, and locks the work order. Only an authorized person can perform the actual recharge outside FrameAI. The staff queue's `execution` field carries the revision, state, channel, receipt, reason and last update. Customer responses omit these fields.
+The v12 recharge desk only lists gateway-confirmed memberships with a completed handoff. Claiming an order checks its stage and requires any associated payment intent to be paid. Unresolved payments and legacy manual orders stay in Orders and Support. A verified membership can be claimed with `confirmed` after customer submission or automatic handoff. Only the assigned operator can advance that order. The operator checks eligibility and locks the target with `prepare`, `verified=true` and `channel=manual` or `partner`. The assigned operator performs the external work. The staff queue's `execution` object includes revision, state, channel, receipt, reason and last update.
 
-Every membership execution action on `/api/portal/manage` requires the current integer `revision`. Use `prepare` with `verified=true` and `channel=manual` or `partner`, then `submitted` with a non-secret business reference in `receipt`. A reference must be unique among retained orders. Use `hold` with `reason` set to `unknown`, `balance`, `rejected`, `account` or `region`. A held order can only move back to verification by confirming the original accepted transaction with `submitted`. Confirm real delivery with `done` after a recorded acceptance. An administrator can use `takeover` with `expectedOperator` (null if unassigned) and the current revision. A customer choice during preflight invalidates the operator's open confirmation. Concurrent or stale requests fail without overwriting the new state.
+Newly prepared website memberships with a paid handoff have a separate `redemption` state. Use the current execution revision for every staff action on `/api/portal/manage`. Refresh after each change. Stale requests fail without overwriting later corrections.
+
+1. Initiate the provider's customer-operated flow once outside FrameAI. Use `reserve` with the public `supplyRef` of the source transaction. When no public number exists until redemption, explicitly send `supplyRef=null` and `verified=true`. Never enter an activation secret. This changes the phase from `reserve` to `reserved`.
+2. Manually send the customer instructions through the provider and contact the buyer, then record `sent`. FrameAI sends no provider request or email. If the issuer has no customer-operated route or traceable record, put the order on hold.
+3. After acting on the provider site, the authenticated order owner posts `orderId`, `action=redeem_report`, `reference` and the current `redemption.revision` to `/api/portal/status`. The report is an unverified lookup hint. Corrections are accepted during `reported` until verification. Active staff see a refresh notification. Only the assigned operator can see full channel references while processing. Customer status includes a masked hint.
+4. Look up the original source and the resulting business reference independently. Verify account, plan, acceptance and their relationship, then send `submitted` with a matching `receipt` and `verified=true`. The phase becomes `verified`. Customer input cannot reserve a unique receipt or confirm delivery. Source IDs and accepted receipts are unique in their respective retained records. Old locked work without a redemption row keeps the previous staff-only receipt path.
+5. Pause with `hold` and `reason` of `unknown`, `balance`, `rejected`, `account` or `region`. Resolve the original transaction before using `resume` for interrupted handoffs, or revalidate a recorded acceptance with `submitted`. An administrator can use `takeover` with `expectedOperator` (null if unassigned) and the current revision. Do not create a second charge.
 
 For legacy manual orders, the authenticated order owner can choose `target_same` or `target_contact` on `/api/portal/status` before any recorded channel operation. The first choice is final and exact repeats are harmless. Only the selection is recorded. Choosing contact raises the support flag. This is a statement of intent and gives staff no access to customer accounts.
 
@@ -113,7 +119,7 @@ Default `FRAMEAI_DB=/var/lib/frameai-booking/orders.sqlite3` is set explicitly i
 both service units. The database is mode 0600 in a mode 0700 directory; SQLite
 journals inherit umask 0077. Do not set the database to a shared directory: the
 application enforces mode 0700 on its direct parent. Code is root-owned and the
-service user cannot edit it. Schema creation and the v11 migration run automatically at startup. Review the
+service user cannot edit it. Schema creation and the v12 migration run automatically at startup. Review the
 migration and rollback section before upgrading a database with retained orders. Keep SQLite files off NFS/network shares.
 
 Merge `nginx.example.conf` into the existing Nginx configuration: zone directives
@@ -172,9 +178,9 @@ Keep the existing v4 tables and data, add payment_intents with one row per autom
 From the complete project root, run `python -m unittest discover -s booking -p "test_*.py"` under the appropriate test identity and `node website/checkout.integration.cjs`. The latter exercises fifteen product flows with a temporary database, loopback HTTP and intercepted payment navigation. [Sandbox notes](SANDBOX.md) cover the separate synthetic balances. No test confirms actual payment or fulfilment.
 
 
-### v10 to v11 · customer handoff
+### v10 or v11 to v12 · manual provider handoff
 
-Pause writes and the pruning timer, take a private, consistent SQLite backup and stage the matching backend and static assets. Upgrade as the service identity. The only new table is `order_handoff`, which is deleted with the order. No target is inferred from a contact address. Verify version 11, 19 application tables, foreign keys, integrity, retained indexes and triggers. Compare the prior 18 tables in both directions against the backup. Check an existing in-flight order and a completed order, and test an unclaimed paid order in an isolated copy. Reopen only with the matching service and website. Once writes resume, use a v11-compatible service and fix forward. Do not revert a live database to the backup.
+Pause order writes and pruning, take a private consistent SQLite backup and stage matching code and assets. Upgrade as the service user. Starting from v10 adds `order_handoff` and `order_redemption`. Starting from v11 adds only the latter. Both cascade with order deletion. No inferred authorization or synthetic records are backfilled. Verify version 12, 20 application tables, foreign keys, integrity and retained indexes and triggers. Compare all original tables (18 or 19) in both directions against the backup. Check legacy and new workflows in isolation. Reopen only with the matching service and website. Once intake resumes, keep v12 and fix forward.
 
 The loopback test `node website/zpay.integration.cjs` from the repository root uses a synthetic payment service and a separate test-only channel. The latter requires independent simulated approval, matches order, plan, purpose and region, and simulates insufficient funds and lost acknowledgement. Only the explicit fixture grant makes benefits active. Neither the fixture nor the test is a deployable provider adapter.
 

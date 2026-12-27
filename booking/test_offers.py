@@ -377,6 +377,7 @@ class OfferTests(StoreFixture, unittest.TestCase):
         order_id, code = self.paid_order()
         with self.store.connection() as db:
             db.execute("ALTER TABLE fulfillments DROP COLUMN auto_submit")
+            db.execute('DROP TABLE IF EXISTS order_redemption')
             db.execute('DROP TABLE IF EXISTS order_handoff')
             db.execute('DROP TABLE IF EXISTS order_execution')
             db.execute("PRAGMA user_version=6")
@@ -433,6 +434,7 @@ class OfferTests(StoreFixture, unittest.TestCase):
             for table in ("fulfillments", "regional_prices", "membership_offers"):
                 db.execute("DROP TABLE " + table)
             db.execute("ALTER TABLE payment_intents DROP COLUMN provider")
+            db.execute('DROP TABLE IF EXISTS order_redemption')
             db.execute('DROP TABLE IF EXISTS order_handoff')
             db.execute('DROP TABLE IF EXISTS order_execution')
             db.execute("PRAGMA user_version=5")

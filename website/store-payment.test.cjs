@@ -326,7 +326,8 @@ test("alipay session explains automatic code and manual delivery before purchase
   await f.click('[data-go="buy"]');
   assert.match(f.text(), /下单后扫码支付/);
   assert.match(f.text(), /无需上报/);
-  assert.match(f.text(), /自动交给客服办理/);
+  assert.match(f.text(), /独立渠道的邀请或办理说明/);
+  assert.match(f.text(), /本人在自己的设备上完成/);
 });
 
 const offer = { fee: 6, minutes: 30, regions: [{ region: "US", price: 180 }, { region: "JP", price: 120 }] };
@@ -950,4 +951,100 @@ test('legacy offer fee remains validated when present and malformed fee-free off
     assert.equal(f.doc.querySelector('[data-go="buy"]').disabled, true);
     assert.match(f.text(), /暂无报价/);
   }
+});
+
+const redemptionStatus = {
+  ...handoffStatus, stage: "processing", handoffEditable: false, deliveryState: "started",
+  handoff: { same: true, emailHint: "b***@example.invalid", subscription: "inactive", revision: 1 },
+  redemption: { phase: "sent", revision: 3 },
+};
+async function redemptionSubmit(f, reference) {
+  const form = f.doc.querySelector("#redemption-form");
+  form.elements.reference.value = reference;
+  form.dispatchEvent(new f.win.Event("submit", { bubbles: true, cancelable: true }));
+  await tick(); await tick();
+}
+test("redemption phases explain personal external authorization without credential links or premature success", async t => {
+  for (const phase of ["reserve", "reserved", "sent", "reported", "verified", "done"]) {
+    const f = await fixture(t, "alipay", { ...redemptionStatus, redemption: { phase, revision: 3, ...(phase === "reported" ? { referenceHint: "BIZ***123" } : {}) } });
+    assert.match(f.text(), /等待发送办理说明|请本人完成渠道操作|待人工核对|待确认交付|办理完成/);
+    await f.click("[data-order]");
+    assert.equal(!!f.doc.querySelector("#redemption-form"), ["sent", "reported"].includes(phase));
+    assert.equal(f.doc.querySelector(".redemption a"), null);
+    if (phase === "reported") {
+      assert.match(f.text(), /不代表渠道已受理或权益已到账/);
+      assert.match(f.text(), /BIZ\*\*\*123/);
+    }
+    if (["reserve", "reserved"].includes(phase)) assert.match(f.text(), /下单联系邮箱/);
+  }
+});
+test("redemption reports exact nonsecret business payload then shows masked pending review", async t => {
+  const f = await fixture(t, "alipay", redemptionStatus);
+  await f.click("[data-order]");
+  f.state.statusHandler = body => {
+    if (body.action === "redeem_report") f.state.status = { ...f.state.status, redemption: { phase: "reported", revision: 3, referenceHint: "BIZ***123" } };
+  };
+  await redemptionSubmit(f, "BIZ-000123");
+  assert.deepEqual(f.calls.find(c => c.body?.action === "redeem_report").body, { orderId: id, action: "redeem_report", reference: "BIZ-000123", revision: 3 });
+  assert.match(f.text(), /待人工核对/);
+  assert.equal(f.doc.querySelector("#redemption-form").elements.reference.value, "");
+  assert.doesNotMatch(f.text(), /BIZ-000123/);
+  assert.match(f.doc.querySelector("#redemption-form button").textContent, /更正/);
+});
+test("redemption rejects secrets and accepts only digit-bearing ASCII business references", async t => {
+  const f = await fixture(t, "alipay", redemptionStatus);
+  await f.click("[data-order]");
+  for (const value of ["ABCDEF", "12345", "A".repeat(33), "业务123456", "https://example.invalid", "CDK-123456", "ZC-123456", "session123456", "api_key123456", "JWT123456", "eyJhbGci.123456.signature", "secret123456", "sk-123456", "cookie123456", "password123456"]) await redemptionSubmit(f, value);
+  assert.equal(f.calls.filter(c => c.body?.action === "redeem_report").length, 0);
+});
+test("redemption hold and missing execution prerequisites cannot submit", async t => {
+  for (const extra of [{ deliveryState: "hold" }, { stage: "paid" }, { handoff: null }, { deliveryState: "submitted" }, { redemption: { phase: "sent", revision: null } }]) {
+    const f = await fixture(t, "alipay", { ...redemptionStatus, ...extra });
+    await f.click("[data-order]");
+    assert.equal(f.doc.querySelector("#redemption-form"), null);
+    assert.ok(f.doc.querySelector('[data-go="support"]'));
+  }
+});
+test("redemption stale revision rereads and polling preserves draft only for same execution", async t => {
+  const f = await fixture(t, "alipay", redemptionStatus);
+  await f.click("[data-order]");
+  let field = f.doc.querySelector("#redemption-form").elements.reference;
+  field.value = "BIZ-000123";
+  field.dispatchEvent(new f.win.Event("input", { bubbles: true }));
+  f.state.status = { ...f.state.status, supportRequested: true };
+  await f.click('[data-go="refresh"]');
+  assert.equal(f.doc.querySelector("#redemption-form").elements.reference.value, "BIZ-000123");
+  f.state.statusHandler = body => {
+    if (body.action === "redeem_report") {
+      f.state.status = { ...f.state.status, redemption: { phase: "verified", revision: 4 } };
+      return { ok: false, status: 409, json: async () => ({ error: "stale_order" }) };
+    }
+  };
+  await redemptionSubmit(f, "BIZ-000123");
+  assert.equal(f.doc.querySelector("#redemption-form"), null);
+  assert.match(f.text(), /待确认交付/);
+  assert.equal(f.calls.at(-1).body.action, "read");
+});
+test("late redemption response cannot overwrite navigation or preserve typed business reference", async t => {
+  const f = await fixture(t, "alipay", redemptionStatus);
+  await f.click("[data-order]");
+  let release;
+  f.state.statusHandler = body => body.action === "redeem_report" ? new Promise(resolve => { release = resolve; }) : undefined;
+  await redemptionSubmit(f, "BIZ-000123");
+  f.win.history.replaceState(null, "", "/#catalog");
+  f.win.dispatchEvent(new f.win.PopStateEvent("popstate"));
+  await tick();
+  release(); await tick(); await tick();
+  assert.equal(f.doc.querySelector("#redemption-form"), null);
+  assert.ok(f.doc.querySelector("[data-item]"));
+});
+
+test("redemption read failures withdraw report input without inventing acceptance", async t => {
+  const f = await fixture(t, "alipay", redemptionStatus);
+  await f.click("[data-order]");
+  f.state.fail = true;
+  await f.click('[data-go="refresh"]');
+  assert.equal(f.doc.querySelector("#redemption-form"), null);
+  assert.equal(f.calls.filter(c => c.body?.action === "redeem_report").length, 0);
+  assert.ok(f.doc.querySelector('[data-go="support"]'));
 });

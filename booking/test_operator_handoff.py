@@ -130,6 +130,7 @@ class OperatorHandoffTests(StoreFixture, unittest.TestCase):
         self.manage(2, order_id, 'confirmed')
         with self.store.connection() as db:
             self.store.audit(db, 'staff001', 'submitted', order_id)
+            db.execute('DROP TABLE IF EXISTS order_redemption')
             db.execute('DROP TABLE IF EXISTS order_handoff')
             db.execute('DROP TABLE order_execution')
             db.execute('PRAGMA user_version=9')
@@ -150,6 +151,7 @@ class OperatorHandoffTests(StoreFixture, unittest.TestCase):
         order_id = self.create_order()
         self.manage(2, order_id, 'confirmed')
         with self.store.connection() as db:
+            db.execute('DROP TABLE IF EXISTS order_redemption')
             db.execute('DROP TABLE IF EXISTS order_handoff')
             db.execute('DROP TABLE order_execution')
             db.execute('PRAGMA user_version=9')
@@ -188,7 +190,10 @@ class OperatorHandoffTests(StoreFixture, unittest.TestCase):
             db.execute('UPDATE fulfillments SET claimed_at=1 WHERE order_id=?', (order_id,))
         self.dispatch(1, 'status', dict(orderId=order_id, action='handoff', targetEmail='same', subscription='inactive', confirmed=True, revision=0))
         self.prepare(order_id)
-        self.step(2, order_id, 'submitted', receipt='GATEWAY_123')
+        self.step(2, order_id, 'reserve', supplyRef='SUPPLY123')
+        self.step(2, order_id, 'sent')
+        self.dispatch(1, 'status', dict(orderId=order_id, action='redeem_report', reference='GATEWAY_123', revision=self.item(order_id)['execution']['revision']))
+        self.step(2, order_id, 'submitted', receipt='GATEWAY_123', verified=True)
         self.step(2, order_id, 'done', verified=True)
         self.assertEqual(self.item(order_id)['paymentState'], 'paid')
 
@@ -261,6 +266,7 @@ class OperatorHandoffTests(StoreFixture, unittest.TestCase):
     def test_v9_migration_failure_rolls_back_table_and_version(self):
         self.create_order()
         with self.store.connection(foreign_keys=False) as db:
+            db.execute('DROP TABLE IF EXISTS order_redemption')
             db.execute('DROP TABLE IF EXISTS order_handoff')
             db.execute('DROP TABLE order_execution')
             db.execute('PRAGMA user_version=9')
