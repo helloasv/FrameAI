@@ -599,6 +599,18 @@ test("automatic orders suppress manual payment operations and prioritize recharg
   assert.equal(f.get("#detail .actions").children.length, 0);
 });
 
+test("a settled signup lesson routes staff to guidance without recharge or payment controls", async (t) => {
+  const f = await fixture(t, {
+    queue: [order({ service: "registration-help", stage: "paid", price: 10, paymentMode: "zpay", paymentState: "paid" })],
+  });
+  await f.click("#recharge-todo");
+  await f.click(".order-open");
+  assert.match(f.get("#detail").textContent, /新账号注册指导.*待指导/s);
+  assert.match(f.get("#detail .note").textContent, /下单邮箱/);
+  assert.doesNotMatch(f.get("#detail").textContent, /人工充值/);
+  assert.equal(f.get("#paylink-form, #paid-form"), null);
+});
+
 test("paid first sightings and transitions remind once without customer data", async (t) => {
   const f = await fixture(t, {
     queue: [order({ stage: "paid", paymentMode: "alipay" })],

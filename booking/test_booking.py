@@ -90,7 +90,7 @@ class BookingTests(StoreFixture, unittest.TestCase):
 
     def test_membership_validation_catalog_and_stale_prices(self):
         catalog = self.store.catalog()["items"]
-        self.assertEqual([item["id"] for item in catalog], list(booking.SERVICE_IDS))
+        self.assertEqual([item["id"] for item in catalog], list(booking.DESKTOP_SERVICE_IDS))
         self.assertTrue(all(item["price"] is None for item in catalog[:-2]))
         for item in catalog:
             value = payload(service=item["id"], expectedPrice=item["price"])
@@ -117,7 +117,7 @@ class BookingTests(StoreFixture, unittest.TestCase):
             with mock.patch.dict(os.environ, {"FRAMEAI_DB": str(self.path)}), mock.patch.object(booking, "require_admin"), contextlib.redirect_stdout(output):
                 booking.main(list(args))
             return json.loads(output.getvalue())
-        self.assertEqual(cli("prices"), self.store.catalog())
+        self.assertEqual(cli("prices"), self.store.catalog(offers=True))
         for amount in ("1", "100000", "ask"):
             self.assertEqual(cli("price", "codex-credits", amount)["price"], None if amount == "ask" else int(amount))
         quoted = cli("quote", receipt["orderId"], "73")
@@ -266,6 +266,12 @@ class HttpTests(HttpFixture, unittest.TestCase):
         status, catalog = self.request("GET", "/api/catalog", headers={"Origin": "https://other.example"})
         self.assertEqual(status, 200)
         self.assertEqual(catalog, self.store.catalog())
+        self.assertEqual(len(catalog["items"]), 15)
+        status, expanded = self.request("GET", "/api/catalog", headers={"X-FrameAI-Offers": "1"})
+        self.assertEqual(status, 200)
+        self.assertEqual(len(expanded["items"]), 16)
+        self.assertEqual(expanded["items"][-1], {"id": "registration-help", "price": 10})
+        self.assertEqual(self.request("GET", "/api/catalog", headers={"X-FrameAI-Offers": "0"})[1], catalog)
         self.assertTrue(all(set(item) == {"id", "price"} for item in catalog["items"]))
         self.assertEqual(self.request("GET", "/api/catalog?x=1")[0], 404)
         value = payload(service="google-plus", expectedPrice=None)

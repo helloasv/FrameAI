@@ -184,13 +184,14 @@ class CheckoutSandboxTests(unittest.TestCase):
         return receipt["orderId"]
 
     def test_all_15_catalog_prices_receipts_cli_statuses_and_simulated_delivery(self):
-        self.assertEqual(len(booking.SERVICE_IDS), 15)
-        expected = {service: 101 + index for index, service in enumerate(booking.SERVICE_IDS)}
+        self.assertEqual(len(booking.DESKTOP_SERVICE_IDS), 15)
+        expected = {service: 101 + index for index, service in enumerate(booking.DESKTOP_SERVICE_IDS)}
         for service, amount in expected.items():
             self.assertEqual(self.cli("price", service, str(amount)), {"id": service, "price": amount})
         status, catalog = self.request()
         self.assertEqual(status, 200)
-        self.assertEqual(catalog, self.cli("prices"))
+        self.assertEqual(catalog, {"items": [dict(id=item["id"], price=item["price"])
+            for item in self.cli("prices")["items"] if item["id"] in booking.DESKTOP_SERVICE_IDS]})
         self.assertEqual({item["id"]: item["price"] for item in catalog["items"]}, expected)
         receipts = []
         for service, amount in expected.items():
@@ -200,7 +201,7 @@ class CheckoutSandboxTests(unittest.TestCase):
                 self.assertEqual(receipt["price"], amount)
                 original = self.cli("show", receipt["orderId"])
                 self.cli("price", service, str(amount + 200))
-                self.assertEqual(self.request()[1]["items"][list(booking.SERVICE_IDS).index(service)]["price"], amount + 200)
+                self.assertEqual(self.request()[1]["items"][list(booking.DESKTOP_SERVICE_IDS).index(service)]["price"], amount + 200)
                 self.assertEqual(self.request(dict(value, requestId=str(uuid.uuid4()))),
                                  (409, {"error": "price_changed"}))
                 self.assertEqual(self.request(value), (200, receipt))

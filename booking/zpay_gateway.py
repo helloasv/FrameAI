@@ -85,7 +85,7 @@ class ZpayGateway:
 
     def __init__(self, config, *, transport=None):
         allowed = {"environment", "enable_production", "pid", "key"}
-        if not isinstance(config, dict) or set(config) != allowed:
+        if not isinstance(config, dict) or not allowed <= set(config) or set(config) - allowed - {"cid"}:
             raise ValueError("Invalid server ZPAY configuration")
         if config["environment"] != "production" or config["enable_production"] is not True:
             raise ValueError("ZPAY production requires explicit enablement")
@@ -93,8 +93,11 @@ class ZpayGateway:
             raise ValueError("Invalid merchant identity")
         if not isinstance(config["key"], str) or not re.fullmatch(r"[A-Za-z0-9]{16,128}", config["key"]):
             raise ValueError("Invalid server payment key")
+        if "cid" in config and (not isinstance(config["cid"], str) or not re.fullmatch(r"[0-9]{1,20}", config["cid"])):
+            raise ValueError("Invalid payment channel identity")
         self.app_id = self.seller_id = self.pid = config["pid"]
         self._key = config["key"]
+        self._cid = config.get("cid")
         self._transport = transport if transport is not None else _https_transport
 
     @classmethod
@@ -124,7 +127,7 @@ class ZpayGateway:
         if not isinstance(order, str) or not _ORDER.fullmatch(order):
             raise ValueError("Invalid merchant order number")
 
-    def _request(self, url, body):
+    def _request(self, url, body, *, unwrap_query=False):
         try:
             raw = self._transport(url, body, timeout=TIMEOUT, max_bytes=MAX_BYTES)
         except Exception:
@@ -134,13 +137,19 @@ class ZpayGateway:
             raise ValueError("Invalid payment gateway response")
         try:
             result = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique)
+            if unwrap_query and isinstance(result, str):
+                result = json.loads(result, object_pairs_hook=_unique)
         except (UnicodeError, ValueError, RecursionError):
             raise ValueError("Invalid payment gateway response") from None
-        if not isinstance(result, dict) or type(result.get("code")) is not int or result["code"] != 1:
+        if not isinstance(result, dict) or not self._flag(result.get("code"), (1,)):
             raise ValueError("ZPAY request failed")
         if "pid" in result:
             self._merchant(result["pid"])
         return result
+
+    @staticmethod
+    def _flag(value, allowed):
+        return (type(value) is int and value in allowed) or (type(value) is str and value in tuple(str(item) for item in allowed))
 
     def _merchant(self, pid):
         if type(pid) is int:
@@ -163,6 +172,8 @@ class ZpayGateway:
         fields = {"pid": self.pid, "type": "alipay", "out_trade_no": out_trade_no,
                   "notify_url": NOTIFY_URL, "name": subject, "clientip": client_ip,
                   "money": f"{amount_fen // 100}.{amount_fen % 100:02d}", "sign_type": "MD5"}
+        if self._cid is not None:
+            fields["cid"] = self._cid
         fields["sign"] = self._sign(fields)
         body = b"".join((f'--{BOUNDARY}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n').encode("utf-8")
                         for key, value in fields.items()) + f"--{BOUNDARY}--\r\n".encode("ascii")
@@ -195,16 +206,16 @@ class ZpayGateway:
     def query(self, out_trade_no):
         self._order(out_trade_no)
         result = self._request(QUERY_GATEWAY + "?" + urlencode({"act": "order", "pid": self.pid,
-                               "key": self._key, "out_trade_no": out_trade_no}), None)
+                               "key": self._key, "out_trade_no": out_trade_no}), None, unwrap_query=True)
         if result.get("out_trade_no") != out_trade_no:
             raise ValueError("Payment order mismatch")
         self._merchant(result.get("pid"))
         if result.get("type") != "alipay":
             raise ValueError("Payment type mismatch")
         status = result.get("status")
-        if type(status) is not int or status not in (0, 1):
+        if not self._flag(status, (0, 1)):
             raise ValueError("Invalid payment status")
-        return self._settled(result) if status == 1 else None
+        return self._settled(result) if status in (1, "1") else None
 
     def parse_notify(self, raw):
         if not isinstance(raw, bytes) or not raw or len(raw) > MAX_BYTES:

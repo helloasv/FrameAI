@@ -1062,3 +1062,50 @@ details a {
   .plan-panel .cover { aspect-ratio: auto; height: clamp(106px, 32vw, 172px); }
   .price-link { padding-inline: 10px; font-size: 15px; }
 }
+
+/* Plan details stay next to the price on desktop and follow checkout on mobile. */
+@media (min-width: 781px) {
+  .showroom { row-gap: 20px; grid-template-rows: auto auto 1fr; }
+  .showroom .portrait { position: relative; top: auto; aspect-ratio: 1.27; grid-area: 1 / 1; }
+  .showroom .config { grid-area: 1 / 2 / 4; align-self: start; }
+  .product-info { grid-area: 2 / 1; padding: 0 4px; }
+}
+.product-info h2, .product-info summary, .terms-check summary {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 650;
+  color: var(--ink);
+  line-height: 1.6;
+}
+.product-info p, .terms-check p, .purpose-note {
+  font-size: 14px;
+  color: var(--muted);
+  margin: 6px 0 0;
+  line-height: 1.65;
+}
+.purpose-note { margin: -10px 0 17px; font-size: 13px; }
+.product-info details { margin: 12px 0 0; border-top: 1px solid var(--line); padding-top: 12px; }
+.product-info summary, .terms-check summary { cursor: pointer; }
+.product-info summary::marker, .terms-check summary::marker { color: var(--teal); }
+.terms-check { padding: 12px 15px; border-radius: 14px; background: var(--bg); margin-block: 15px; }
+.start-guide {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 17px;
+  border-radius: 13px;
+  background: var(--wash);
+  color: var(--teal);
+  padding: 12px 15px;
+  font-size: 14px;
+}
+.start-guide b { font-variant-numeric: tabular-nums; }
+.start-guide:hover, .start-guide:focus-visible { background: #ddf2ec; }
+@media (min-width: 981px) {
+  .extras { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 29px; }
+}
+@media (max-width: 780px) {
+  .product-info { margin: 20px 9px 5px; padding-top: 20px; border-top: 1px solid var(--line); }
+}

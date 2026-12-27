@@ -1,4 +1,4 @@
-# FrameAI orders · v8
+# FrameAI orders · v9
 
 Python 3.10+ with local SQLite, bound to 127.0.0.1:18761 behind Nginx. Customers can submit an order, look up its progress, request support or report a payment. Manual payment remains the default. Either the optional [Alipay adapter](ALIPAY.md) or [ZPAY adapter](ZPAY.md) creates an order-specific QR, verifies settlement and reports work to staff. There is no provider sign-in, automatic email or third-party fulfilment. Keep the database, contacts, order links, receipts and credentials out of source and logs.
 
@@ -99,7 +99,7 @@ Default `FRAMEAI_DB=/var/lib/frameai-booking/orders.sqlite3` is set explicitly i
 both service units. The database is mode 0600 in a mode 0700 directory; SQLite
 journals inherit umask 0077. Do not set the database to a shared directory: the
 application enforces mode 0700 on its direct parent. Code is root-owned and the
-service user cannot edit it. Schema creation and the v8 migration run automatically at startup; review the
+service user cannot edit it. Schema creation and the v9 migration run automatically at startup. Review the
 migration and rollback section before upgrading a database with retained orders. Keep SQLite files off NFS/network shares.
 
 Merge `nginx.example.conf` into the existing Nginx configuration: zone directives
@@ -157,6 +157,14 @@ Keep the existing v4 tables and data, add payment_intents with one row per autom
 
 From the complete project root, run `python -m unittest discover -s booking -p "test_*.py"` under the appropriate test identity and `node website/checkout.integration.cjs`. The latter exercises fifteen product flows with a temporary database, loopback HTTP and intercepted payment navigation. [Sandbox notes](SANDBOX.md) cover the separate synthetic balances. No test confirms actual payment or fulfilment.
 
+
+### v8 to v9 · registration guidance
+
+Stop the service and pruning timer, take a consistent SQLite backup and keep writes paused. Install the matching booking service and gateways. Construct the store once as the service user before reopening intake. The migration expands the service checks on orders and catalog in one transaction and adds one registration-help row, initially CNY 10. It preserves existing prices, customers, orders, fulfillment, audit records and cost snapshots. Verify all 17 previous tables against the backup in both directions excluding only the new catalog entry. Check indexes, triggers, SQLite integrity and foreign keys.
+
+Verify that GET /api/catalog returns the 15 desktop items and the same request with X-FrameAI-Offers set to 1 returns 16 website items. Confirm the checkout mode, then switch the storefront and restart pruning. Only restore the pre-migration backup before reopening writes. Once writes resume, keep a v9-compatible service and UI to avoid losing orders.
+
+The guidance SKU has an adjustable price and can use gateway checkout. It has no membership fields, regional fee, redemption code or third-party credentials. A paid order enters the staff queue for manual instruction. See [ZPAY](ZPAY.md) for the isolated checkout test and production configuration.
 
 ### v7 to v8 · private pricing
 

@@ -1,6 +1,7 @@
 """CLI-only mock merchant for the website integration test. Never install on a server."""
 import hashlib
 import json
+import os
 import secrets
 import sys
 import tempfile
@@ -40,10 +41,14 @@ def fake_transport(url, body, *, timeout, max_bytes):
         for part in body.split(("--" + BOUNDARY).encode())[1:-1]:
             header, value = part.decode().split("\r\n\r\n", 1)
             fields[header.split('name="')[1].split('"')[0]] = value[:-2]
-        assert fields["pid"] == pid and fields["sign"] == sign(fields)
+        assert fields["cid"] == "1234" and fields["pid"] == pid and fields["sign"] == sign(fields)
         assert fields["type"] == "alipay" and fields["notify_url"] == NOTIFY_URL
         assert fields["clientip"] == "192.0.2.32"
-        assert "chatgpt-plus" in fields["name"] and "@" not in fields["name"]
+        subject = fields["name"].split(" ")
+        assert len(subject) == 3 and subject[0] == "FrameAI" and subject[1] in {"chatgpt-plus", "registration-help"}
+        assert len(subject[2]) == 8
+        assert fields["money"] == {"chatgpt-plus": "180.00", "registration-help": "10.00"}[subject[1]]
+        assert "@" not in fields["name"]
         no = fields["out_trade_no"]
         assert no not in transactions
         transactions[no] = dict(trade_no=secrets.token_hex(12), out_trade_no=no, money=fields["money"],
@@ -52,13 +57,32 @@ def fake_transport(url, body, *, timeout, max_bytes):
     assert url.partition("?")[0] == QUERY_GATEWAY
     params = dict(urllib.parse.parse_qsl(url.partition("?")[2]))
     assert params["pid"] == pid and params["key"] == key and params["act"] == "order"
-    return json.dumps(dict(transactions[params["out_trade_no"]], code=1)).encode()
+    # Also exercise the wrapped response and string statuses returned by some channels.
+    data = dict(transactions[params["out_trade_no"]], code="1")
+    data["status"] = str(data["status"])
+    return json.dumps(json.dumps(data)).encode()
 
 
 def simulate(store, req):
     with store.connection() as db:
         no = db.execute("SELECT out_trade_no FROM payment_intents WHERE order_id=?", (req["id"],)).fetchone()[0]
         txn = transactions[no]
+        if req["op"] == "decode":
+            # Optional existing local decoder; no downloads, image files or network.
+            if os.environ.get("FRAMEAI_QR_READER"):
+                sys.path.insert(0, os.environ["FRAMEAI_QR_READER"])
+            from PIL import Image, ImageDraw
+            import zxingcpp
+            size, scale = req["size"], 8
+            assert isinstance(size, int) and 21 <= size <= 185
+            image = Image.new("L", (size * scale, size * scale), 255)
+            draw = ImageDraw.Draw(image)
+            for x, y in req["modules"]:
+                assert 0 <= x < size and 0 <= y < size
+                draw.rectangle((x * scale, y * scale, (x + 1) * scale - 1, (y + 1) * scale - 1), fill=0)
+            result = zxingcpp.read_barcode(image)
+            assert result is not None, "Rendered payment QR could not be decoded"
+            return dict(data=result.text, expected="https://zpayz.cn/pay/alipay/fixture_" + no + "/")
         if req["op"] == "counts":
             return dict(orders=len(transactions), amount=txn["money"], events=dict(db.execute(
                 "SELECT action,count(*) FROM portal_audit WHERE order_id=? GROUP BY action", (req["id"],))))
@@ -81,7 +105,7 @@ def simulate(store, req):
 
 
 with tempfile.TemporaryDirectory(prefix="frameai-zpay-offline-") as tmp:
-    gateway = ZpayGateway(dict(environment="production", enable_production=True, pid=pid, key=key),
+    gateway = ZpayGateway(dict(environment="production", enable_production=True, pid=pid, key=key, cid="1234"),
                           transport=fake_transport)
     store = booking.Store(Path(tmp, "db", "orders.sqlite3"), gateway)
     store.set_price("chatgpt-plus", 150)

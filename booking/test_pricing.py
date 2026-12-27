@@ -139,7 +139,7 @@ class PricingTests(StoreFixture, unittest.TestCase):
         with self.store.connection() as db:
             for table in tables:
                 self.assertEqual([tuple(r) for r in db.execute('SELECT * FROM '+table)], before[table])
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 8)
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], booking.SCHEMA_VERSION)
             self.assertEqual(db.execute('PRAGMA foreign_key_check').fetchall(), [])
 
 

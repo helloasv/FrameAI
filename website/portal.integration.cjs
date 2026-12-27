@@ -455,7 +455,7 @@ async function main() {
 
     click("[data-go=catalog]");
     await until(() => get("[data-filter=claude]"), "public catalog");
-    assert.equal(dom.window.document.querySelectorAll(".product").length, 15);
+    assert.equal(dom.window.document.querySelectorAll(".product").length, 16);
     click("[data-filter=claude]");
     await until(
       () => get("[data-filter=claude]").getAttribute("aria-pressed") === "true",

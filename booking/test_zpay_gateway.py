@@ -66,6 +66,20 @@ class ZpayGatewayTests(unittest.TestCase):
         self.assertEqual(self.gateway.app_id, CONFIG["pid"])
         self.assertEqual(self.gateway.seller_id, CONFIG["pid"])
 
+    def test_optional_cid_is_validated_and_signed_in_multipart(self):
+        for cid in ("0", "12345678901234567890", "00123"):
+            with self.subTest(cid=cid):
+                gateway = ZpayGateway(dict(CONFIG, cid=cid), transport=self.transport)
+                gateway.precreate(ORDER, 1234, "fixture", "192.0.2.1")
+                self.assertIn(('name="cid"\r\n\r\n' + cid + '\r\n').encode(), self.calls[-1][1])
+        self.gateway.precreate(ORDER, 1234, "fixture", "192.0.2.1")
+        self.assertNotIn(b'name="cid"', self.calls[-1][1])
+        self.calls.clear()
+        for cid in (None, True, 123, 1.0, "", "1,2", "1 2", " 1", "+1", "1\n", "１", "1" * 21):
+            with self.subTest(cid=cid), self.assertRaises(ValueError):
+                ZpayGateway(dict(CONFIG, cid=cid), transport=self.transport)
+        self.assertFalse(self.calls)
+
     def test_bad_create_inputs_never_connect(self):
         for order in ("0" + ORDER[1:], ORDER[:-1], "A" * 32, None):
             with self.subTest(order=order), self.assertRaises(ValueError):
@@ -98,6 +112,62 @@ class ZpayGatewayTests(unittest.TestCase):
         self.assertEqual(self.gateway.query(ORDER), expected)
         self.assertEqual(self.gateway.parse_notify(self.notify()), expected)
         self.assertEqual(len(self.calls), 2)
+
+    def test_exact_code_and_status_values(self):
+        for code in (1, "1"):
+            self.created["code"] = code
+            self.assertEqual(self.gateway.precreate(ORDER, 1234, "fixture", "192.0.2.1"), self.created["qrcode"])
+            for status in (0, "0", 1, "1"):
+                with self.subTest(code=code, status=status):
+                    self.paid.update(code=code, status=status)
+                    result = self.gateway.query(ORDER)
+                    self.assertEqual(result is not None, status in (1, "1"))
+        invalid = (True, False, 1.0, 0.0, None, "01", "1.0", " 1", "1 ", "1\n", [], {}, "junk", 2)
+        for code in (*invalid, 0, "0"):
+            self.created["code"] = code
+            self.paid.update(code=code, status=1)
+            with self.subTest(code=code):
+                with self.assertRaises(ValueError):
+                    self.gateway.precreate(ORDER, 1234, "fixture", "192.0.2.1")
+                with self.assertRaises(ValueError):
+                    self.gateway.query(ORDER)
+        self.paid["code"] = 1
+        for status in invalid:
+            self.paid["status"] = status
+            with self.subTest(status=status), self.assertRaises(ValueError):
+                self.gateway.query(ORDER)
+
+    def test_query_accepts_only_one_string_wrapper_and_keeps_identity_checks(self):
+        expected = {"out_trade_no": ORDER, "trade_no": "202600000001", "amount_fen": 1234}
+        self.gateway._transport = lambda *a, **kw: json.dumps(json.dumps(self.paid)).encode()
+        self.assertEqual(self.gateway.query(ORDER), expected)
+        self.assertEqual(self.gateway.parse_notify(self.notify()), expected)
+        for changes in ({"pid": "other"}, {"out_trade_no": "22345678901234567890123456789012"},
+                        {"type": "wxpay"}, {"money": "bad"}, {"trade_no": ""}):
+            with self.subTest(changes=changes):
+                response = dict(self.paid, **changes)
+                self.gateway._transport = lambda *a, **kw: json.dumps(json.dumps(response)).encode()
+                with self.assertRaises(ValueError):
+                    self.gateway.query(ORDER)
+        response = dict(self.paid, refund_fee="0.01")
+        self.gateway._transport = lambda *a, **kw: json.dumps(json.dumps(response)).encode()
+        self.assertIsNone(self.gateway.query(ORDER))
+        for response in (json.dumps(json.dumps(self.paid)), "[]", "null", '"junk"'):
+            self.gateway._transport = lambda *a, **kw: json.dumps(response).encode()
+            with self.subTest(response=response), self.assertRaises(ValueError):
+                self.gateway.query(ORDER)
+        self.gateway._transport = lambda *a, **kw: json.dumps(json.dumps(self.created)).encode()
+        with self.assertRaises(ValueError):
+            self.gateway.precreate(ORDER, 1234, "fixture", "192.0.2.1")
+
+    def test_duplicate_response_fields_rejected_at_each_json_level(self):
+        for response in ('{"code":1,"code":"1"}', '{"code":1,"extra":{"x":1,"x":2}}'):
+            for raw in (response.encode(), json.dumps(response).encode()):
+                self.gateway._transport = lambda *a, **kw: raw
+                with self.subTest(raw=raw), self.assertRaises(ValueError):
+                    self.gateway.query(ORDER)
+                with self.assertRaises(ValueError):
+                    self.gateway.precreate(ORDER, 1234, "fixture", "192.0.2.1")
 
     def test_notify_requires_matching_tls_query(self):
         for change in ({"money": "12.35"}, {"trade_no": "other"}, {"pid": "other"},

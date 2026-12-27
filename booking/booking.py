@@ -25,9 +25,11 @@ SERVICE_IDS = (
     "chatgpt-go", "claude-pro", "claude-max", "claude-ultra", "google-plus",
     "google-pro", "google-ultra-5x", "google-ultra-20x", "codex-credits", "install", "setup",
 )
-GUIDANCE_IDS = {"install", "setup"}
-SERVICES = {service: (service, {"install": 29, "setup": 59}.get(service)) for service in SERVICE_IDS}
-SCHEMA_VERSION = 8
+DESKTOP_SERVICE_IDS = SERVICE_IDS
+SERVICE_IDS = (*DESKTOP_SERVICE_IDS, "registration-help")
+GUIDANCE_IDS = {"install", "setup", "registration-help"}
+SERVICES = {service: (service, {"install": 29, "setup": 59, "registration-help": 10}.get(service)) for service in SERVICE_IDS}
+SCHEMA_VERSION = 9
 MEMBERSHIPS = set(SERVICE_IDS) - GUIDANCE_IDS - {"codex-credits"}
 CHATGPT_MEMBERSHIPS = {"chatgpt-plus", "chatgpt-pro-100", "chatgpt-pro-200", "chatgpt-pro-500", "chatgpt-go"}
 REGIONS = ("US", "PH", "CL", "JP", "EG", "DE", "MX", "SE")
@@ -206,7 +208,9 @@ class Store:
     def migrate(self):
         # DDL, legacy copy and version marker commit together. Concurrent startup
         # waits for this write lock, then observes the completed version.
-        with self.connection() as db:
+        # SQLite must disable FK enforcement before BEGIN for parent-table rebuilds.
+        # Only this private migration connection disables it; validate before commit.
+        with self.connection(foreign_keys=False) as db:
             db.execute("BEGIN IMMEDIATE")
             version = db.execute("PRAGMA user_version").fetchone()[0]
             if version > SCHEMA_VERSION:
@@ -309,13 +313,42 @@ class Store:
                 db.execute("""CREATE TABLE IF NOT EXISTS order_profit_snapshots (
                     order_id TEXT PRIMARY KEY REFERENCES orders(order_id) ON DELETE CASCADE,
                     data TEXT NOT NULL)""")
+            if version < 9:
+                self._expand_service_checks(db)
+                db.execute("INSERT OR IGNORE INTO catalog VALUES ('registration-help',10)")
+            if [tuple(row) for row in db.execute("PRAGMA integrity_check")] != [("ok",)]:
+                raise sqlite3.IntegrityError("database integrity check failed")
+            if db.execute("PRAGMA foreign_key_check").fetchone() is not None:
+                raise sqlite3.IntegrityError("database foreign key check failed")
             db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+
+    @staticmethod
+    def _expand_service_checks(db):
+        """Rebuild parents without renaming old parents or cascading child rows."""
+        ids = ",".join("'" + service + "'" for service in SERVICE_IDS)
+        for table in ("orders", "catalog"):
+            sql = db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone()[0]
+            sql, count = re.subn(r"CHECK\(service IN \([^)]+\)\)", f"CHECK(service IN ({ids}))", sql)
+            if count != 1:
+                raise sqlite3.IntegrityError("unsupported service constraint")
+            sql, count = re.subn(r'^CREATE TABLE (?:"' + table + r'"|' + table + r')(?=\s*\()',
+                                "CREATE TABLE " + table + "_v9", sql, count=1, flags=re.I)
+            if count != 1:
+                raise sqlite3.IntegrityError("unsupported table definition")
+            objects = [row[0] for row in db.execute("""SELECT sql FROM sqlite_master
+                WHERE tbl_name=? AND type IN ('index','trigger') AND sql IS NOT NULL ORDER BY type,name""", (table,))]
+            db.execute(sql)
+            db.execute(f"INSERT INTO {table}_v9 SELECT * FROM {table}")
+            db.execute(f"DROP TABLE {table}")
+            db.execute(f"ALTER TABLE {table}_v9 RENAME TO {table}")
+            for statement in objects:
+                db.execute(statement)
 
     def catalog(self, offers=False):
         with self.connection() as db:
             db.execute("BEGIN")
             prices = dict(db.execute("SELECT service,price FROM catalog"))
-            items = {s: {"id": s, "price": prices[s]} for s in SERVICE_IDS}
+            items = {s: {"id": s, "price": prices[s]} for s in (SERVICE_IDS if offers else DESKTOP_SERVICE_IDS)}
             if offers:
                 for s, fee, minutes in db.execute("SELECT service,fee,minutes FROM membership_offers"):
                     items[s]["offer"] = {"fee": fee, "minutes": minutes, "regions": []}
@@ -491,11 +524,11 @@ class Store:
         return self.show(order_id)
 
     @contextlib.contextmanager
-    def connection(self):
+    def connection(self, *, foreign_keys=True):
         db = sqlite3.connect(self.path, timeout=5)
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA secure_delete=ON")
-        db.execute("PRAGMA foreign_keys=ON")
+        db.execute("PRAGMA foreign_keys=" + ("ON" if foreign_keys else "OFF"))
         try:
             with db:
                 yield db
@@ -1478,7 +1511,7 @@ def main(argv=None):
                 worker.join(timeout=5)
         return
     if args.command == "prices":
-        print(json.dumps(store.catalog(), ensure_ascii=False))
+        print(json.dumps(store.catalog(offers=True), ensure_ascii=False))
         return
     if args.command in ("invite", "disable"):
         result = store.invite(args.role) if args.command == "invite" else store.disable(args.username)
