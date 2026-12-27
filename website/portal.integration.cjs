@@ -156,10 +156,12 @@ async function main() {
     await admin.api("offer", { service: "chatgpt-plus", fee: 6, minutes: 30, regions: [{ region: "US", price: 180 }] });
     const offerCatalog = await (await buyer.fetch("/api/catalog", { headers: { "X-FrameAI-Offers": "1" } })).json();
     assert.deepEqual(offerCatalog.items.find((item) => item.id === "chatgpt-plus").offer, { fee: 6, minutes: 30, regions: [{ region: "US", price: 180 }] });
+    // Current-price checkout uses the default region when no regional offers exist.
+    await admin.api("offer", { service: "chatgpt-plus", fee: 6, minutes: 30, regions: [] });
     await staffA.api("price", { service: "chatgpt-plus", price: 999 }, 403);
     await other.api("queue", {}, 403);
     const credentials = account("buyer");
-    async function mount(search) {
+    async function mount(search, session = buyer) {
       dom?.window.close();
       dom = new JSDOM(
         readFileSync(path.join(__dirname, "index.html"), "utf8"),
@@ -179,7 +181,7 @@ async function main() {
       window.addEventListener("error", (event) =>
         errors.push(event.error || event.message),
       );
-      window.fetch = buyer.fetch.bind(buyer);
+      window.fetch = session.fetch.bind(session);
       for (const [key, value] of Object.entries({
         window,
         document: window.document,
@@ -260,7 +262,7 @@ async function main() {
     await until(() => get("form#register"), "register from product");
     submit("form#register", { ...credentials, consent: true });
     await until(
-      () => get("[data-go=buy]") && get("[data-go=logout]"),
+      () => (get("[data-go=buy]") || get("form#purchase")) && get("[data-go=logout]"),
       "registration returns to product",
     );
     assert.equal((await buyer.api("session")).user.email, credentials.email);
@@ -276,20 +278,21 @@ async function main() {
           "new live catalog price",
         );
       }
-      click("[data-go=buy]");
+      if (!get("form#purchase")) click("[data-go=buy]");
       await until(() => get("form#purchase"), "purchase confirmation");
+      assert.equal((await buyer.api("orders")).items.length, orderIds.length, "confirmation creates no order before consent");
       submit("form#purchase", { consent: true });
       await stage("pending");
       const orders = (await buyer.api("orders")).items;
       const order = orders.find((item) => !orderIds.includes(item.orderId));
       assert.ok(order, "new account-owned order");
       assert.equal(order.price, price);
-      assert.deepEqual(order.fulfillment, { region: "default", purpose: "open", fee: 6, minutes: 30, claimState: "unpaid", claimedAt: null });
+      assert.deepEqual(order.fulfillment, { region: "default", purpose: "open", fee: 6, minutes: 30, claimState: "unpaid", claimedAt: null, autoSubmit: true });
       orderIds.push(order.orderId);
       const purchase = JSON.parse(
         requests.findLast((item) => item.route === "/api/portal/purchase").body,
       );
-      assert.deepEqual(purchase.selection, { region: "default", purpose: "open", fee: 6, minutes: 30 });
+      assert.deepEqual(purchase.selection, { region: "default", purpose: "open", fee: 6, minutes: 30, autoSubmit: true });
       assert.equal(
         (await buyer.api("purchase", purchase)).orderId,
         order.orderId,
@@ -379,24 +382,16 @@ async function main() {
         });
         await refresh(value);
         if (action === "paid") {
-          assert.ok(get('[data-go="claim"]'), "paid owner must submit the order");
-          assert.match(text(), /已付款 · 待提交办理/);
+          assert.equal(get('[data-go="claim"]'), null, "paid order needs no customer handoff");
           const status = await buyer.api("status", { orderId: order.orderId, action: "read" });
-          assert.equal(status.fulfillment.claimState, "ready");
-          assert.match(status.fulfillment.cdk, /^FA-(?:[A-Z0-9]{5}-){3}[A-Z0-9]{5}$/);
+          assert.equal(status.fulfillment.autoSubmit, true);
+          assert.equal(status.fulfillment.claimState, "claimed");
+          assert.ok(Number.isInteger(status.fulfillment.claimedAt));
+          assert.equal(Object.hasOwn(status.fulfillment, "cdk"), false);
+          assert.equal(get(".claim-code"), null);
+          assert.equal(get(".fulfillment-timer"), null);
           assert.equal(Object.hasOwn((await buyer.api("orders")).items.find((item) => item.orderId === order.orderId).fulfillment, "cdk"), false, "list omits private code");
           assert.equal(Object.hasOwn((await staffA.api("queue")).items.find((item) => item.orderId === order.orderId).fulfillment, "cdk"), false, "staff queue omits private code");
-          await staffB.api("manage", { orderId: order.orderId, action: "confirmed" }, 409);
-          await other.api("claim", { orderId: order.orderId, cdk: status.fulfillment.cdk }, 404);
-          click('[data-go="claim"]');
-          await until(() => get('[data-claim-state="claimed"]') && !get('[data-go="claim"]'), "owner one-click handoff");
-          const claim = JSON.parse(requests.findLast((item) => item.route === "/api/portal/claim").body);
-          assert.deepEqual(claim, { orderId: order.orderId, cdk: status.fulfillment.cdk });
-          const claimed = await buyer.api("status", { orderId: order.orderId, action: "read" });
-          assert.equal(claimed.fulfillment.claimState, "claimed");
-          assert.ok(Number.isInteger(claimed.fulfillment.claimedAt));
-          await buyer.api("claim", claim);
-          assert.equal((await buyer.api("status", { orderId: order.orderId, action: "read" })).fulfillment.claimedAt, claimed.fulfillment.claimedAt, "retry preserves claim time");
         }
       }
       assert.match(
@@ -612,6 +607,7 @@ async function main() {
         requestId: randomUUID(),
         service: "chatgpt-plus",
         expectedPrice: 145,
+        selection: { region: "default", purpose: "open", fee: 6, minutes: 30 },
         consent: true,
       },
       201,
@@ -652,11 +648,34 @@ async function main() {
     );
     assert.equal(aq("#quote-form"), null);
     assert.match(aq("#detail").textContent, /待付款/);
+    // A selection without autoSubmit retains the v6 owner-only claim flow.
+    await staffB.api("manage", { orderId: newOrder.orderId, action: "paid", amount: 145 });
+    const legacy = await other.api("status", { orderId: newOrder.orderId, action: "read" });
+    assert.equal(legacy.fulfillment.claimState, "ready");
+    assert.match(legacy.fulfillment.cdk, /^FA-(?:[A-Z0-9]{5}-){3}[A-Z0-9]{5}$/);
+    await staffB.api("manage", { orderId: newOrder.orderId, action: "confirmed" }, 409);
+    await buyer.api("claim", { orderId: newOrder.orderId, cdk: legacy.fulfillment.cdk }, 404);
+    await mount("?orders=1", other);
+    await until(() => get(`[data-order="${newOrder.orderId}"]`), "legacy owner order list");
+    click(`[data-order="${newOrder.orderId}"]`);
+    await stage("paid");
+    assert.equal(get(".claim-code code").textContent, legacy.fulfillment.cdk);
+    assert.equal(get('input[name="cdk"]'), null, "owner does not retype legacy code");
+    click('[data-go="claim"]');
+    await until(() => get('[data-claim-state="claimed"]') && !get('[data-go="claim"]'), "legacy one-click owner handoff");
+    const legacyClaim = JSON.parse(requests.findLast((item) => item.route === "/api/portal/claim").body);
+    assert.deepEqual(legacyClaim, { orderId: newOrder.orderId, cdk: legacy.fulfillment.cdk });
+    const claimed = await other.api("status", { orderId: newOrder.orderId, action: "read" });
+    assert.equal(claimed.fulfillment.claimState, "claimed");
+    assert.ok(Number.isInteger(claimed.fulfillment.claimedAt));
+    await other.api("claim", legacyClaim);
+    assert.equal((await other.api("status", { orderId: newOrder.orderId, action: "read" })).fulfillment.claimedAt, claimed.fulfillment.claimedAt, "retry preserves claim time");
+    await staffB.api("manage", { orderId: newOrder.orderId, action: "confirmed" });
     assert.equal(adminDom.window.localStorage.length, 0);
     assert.equal(adminDom.window.sessionStorage.length, 0);
     assert.deepEqual(errors, []);
     console.log(
-      "Portal integration passed: account and staff isolation, deep links, register/return, purchases/retries, QR and payment progress, included service fee, owner-only one-click claim gate, repricing, login/reload; real workbench login, live price/contact changes, new order and confirmed payment link.",
+      "Portal integration passed: account and staff isolation, deep links, register/return, purchases/retries, QR and payment progress, included service fee, automatic paid handoff, legacy owner-only claim gate, repricing, login/reload; real workbench login, live price/contact changes, new order and confirmed payment link.",
     );
   } finally {
     workbench?.destroy();

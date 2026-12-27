@@ -58,6 +58,7 @@ const validFulfillment = (f, total) =>
     Number.isSafeInteger(f.minutes) &&
     f.minutes >= 1 &&
     f.minutes <= 10080 &&
+    (f.autoSubmit === undefined || typeof f.autoSubmit === "boolean") &&
     ["unpaid", "ready", "claimed"].includes(f.claimState) &&
     (f.claimedAt === null ||
       (Number.isSafeInteger(f.claimedAt) && f.claimedAt > 0)) &&
@@ -68,13 +69,15 @@ const stageLabel = (o) =>
     ? o.fulfillment
       ? o.fulfillment.claimState === "claimed"
         ? "已收款 · 待人工办理"
-        : "已收款·待客户提交"
+        : o.fulfillment.autoSubmit
+          ? "已收款 · 待同步办理状态"
+          : "已收款·待客户提交"
       : "已收款 · 待充值"
     : stages[o.stage];
 const paymentPattern = /^https:\/\/qr\.alipay\.com\/[A-Za-z0-9_-]{6,160}$/;
 const errors = {
   unauthorized: "会话已过期，请重新登录。",
-  forbidden: "此账号没有客服权限。",
+  forbidden: "此账号没有工作台权限。客户请返回官网查看订单；工作人员请联系管理员核对权限。",
   invalid_credentials: "用户名或密码不正确。",
   invalid_login: "用户名或密码不正确。",
   username_taken: "此用户名已被使用，请换一个。",
@@ -216,36 +219,44 @@ export function mountAdmin(root, options = {}) {
   }
   win.addEventListener("pagehide", pageHide);
   win.addEventListener("pageshow", pageShow);
-  function auth(mode = "login") {
+  function auth(mode = win.location.hash === "#activate" ? "register" : "login") {
     resetIdentity();
-    root.innerHTML = `<section class="panel auth"><div class="tabs" role="tablist" aria-label="账号操作"><button type="button" data-mode="login" role="tab">登录</button><button type="button" data-mode="register" role="tab">凭邀请开通</button></div><h1>欢迎回到工作台</h1><p class="muted">使用独立客服账号，安全处理每一笔订单。</p><div id="message" class="notice" role="status" hidden></div><form id="auth-form"><label>用户名<input name="username" required minlength="4" maxlength="32" pattern="[A-Za-z0-9_-]{4,32}" autocomplete="username"></label><label>密码<input name="password" type="password" required minlength="10" maxlength="96"></label><div id="register-fields"><label>工作邮箱<input name="email" type="email" maxlength="254"></label><label>客服邀请码<input name="invite" maxlength="256" autocomplete="off"></label></div><button class="primary" type="submit"></button></form><p class="footer-note">仅限获邀客服与管理员。请勿收集客户密码或第三方登录资料。</p></section>`;
-    q("h1").textContent =
-      mode === "register" ? "开启你的客服工作台" : "欢迎回到工作台";
+    root.innerHTML = `<section class="panel auth"><div class="tabs" role="tablist" aria-label="账号操作"><button type="button" data-mode="login" role="tab">已有账号登录</button><button type="button" data-mode="register" role="tab">凭邀请开通</button></div><h1></h1><p id="auth-help" class="muted"></p><div id="message" class="notice" role="status" hidden></div><form id="auth-form"><label for="auth-username">用户名<input id="auth-username" name="username" required minlength="4" maxlength="32" pattern="[A-Za-z0-9_\\-]{4,32}" autocomplete="username" autocapitalize="none" spellcheck="false" aria-describedby="username-help"></label><p id="username-help" class="note">4–32 位字母、数字、下划线或连字符。登录使用用户名，工作邮箱仅用于联系。</p><label for="auth-password">密码</label><div class="password-field"><input id="auth-password" name="password" type="password" required minlength="10" maxlength="96" aria-describedby="password-help"><button id="password-toggle" type="button" aria-controls="auth-password" aria-pressed="false">显示密码</button></div><p id="password-help" class="note">10–96 个字符。请使用独立密码。</p><div id="register-fields"><label>工作邮箱（联系用）<input name="email" type="email" maxlength="254" autocomplete="email" autocapitalize="none" spellcheck="false"></label><label>邀请码<input name="invite" type="password" maxlength="256" autocomplete="off" autocapitalize="none" spellcheck="false"></label><p class="note">向管理员领取有效邀请，私下粘贴到此处。邀请不会通过网址读取。</p></div><button class="primary" type="submit"></button></form><p class="footer-note">仅限获邀客服与管理员。忘记用户名、密码或邀请失效，请联系管理员核验身份后处理。</p><a href="/">客户查单：返回官网</a></section>`;
+    q("h1").textContent = mode === "register" ? "首次使用，凭邀请开通" : "登录工作台";
+    q("#auth-help").textContent = mode === "register"
+      ? "填写邀请并设置自己的用户名和密码，开通后即可登录。"
+      : "使用已开通的工作人员账号。首次使用请选「凭邀请开通」。";
     q("#register-fields").hidden = mode !== "register";
-    for (const input of q("#register-fields").querySelectorAll("input"))
+    for (const input of q("#register-fields").querySelectorAll("input")) {
       input.required = mode === "register";
-    q("[name=password]").autocomplete =
-      mode === "register" ? "new-password" : "current-password";
-    q("[type=submit]").textContent =
-      mode === "register" ? "凭邀请开通" : "登录工作台";
+      input.disabled = mode !== "register";
+    }
+    q("[name=password]").autocomplete = mode === "register" ? "new-password" : "current-password";
+    q("[type=submit]").textContent = mode === "register" ? "凭邀请开通" : "登录工作台";
+    q("#password-toggle").addEventListener("click", () => {
+      const show = q("[name=password]").type === "password";
+      q("[name=password]").type = show ? "text" : "password";
+      q("#password-toggle").textContent = show ? "隐藏密码" : "显示密码";
+      q("#password-toggle").setAttribute("aria-pressed", String(show));
+    });
     for (const b of root.querySelectorAll("[data-mode]")) {
       b.setAttribute("aria-selected", String(b.dataset.mode === mode));
-      b.addEventListener("click", () => auth(b.dataset.mode));
+      b.addEventListener("click", () => { if (!busy) auth(b.dataset.mode); });
     }
     q("#auth-form").addEventListener("submit", async (e) => {
       e.preventDefault();
-      if (busy) return;
+      if (busy || !e.currentTarget.reportValidity()) return;
       busy = true;
       const button = q("[type=submit]");
       button.disabled = true;
       const form = e.currentTarget,
         body = {
-          username: form.elements.username.value,
+          username: form.elements.username.value.trim(),
           password: form.elements.password.value,
         };
       if (mode === "register") {
-        body.email = form.elements.email.value;
-        body.invite = form.elements.invite.value;
+        body.email = form.elements.email.value.trim();
+        body.invite = form.elements.invite.value.trim();
       }
       try {
         const data = await api(mode, body);
@@ -254,11 +265,22 @@ export function mountAdmin(root, options = {}) {
       } catch (err) {
         message(err.message, true);
       } finally {
+        form.elements.password.value = "";
+        form.elements.invite.value = "";
+        if (form.isConnected) {
+          form.elements.password.type = "password";
+          q("#password-toggle").textContent = "显示密码";
+          q("#password-toggle").setAttribute("aria-pressed", "false");
+        }
         busy = false;
         button.disabled = false;
       }
     });
   }
+  function activationHash() {
+    if (!user && !busy && win.location.hash === "#activate") auth("register");
+  }
+  win.addEventListener("hashchange", activationHash);
   async function enter(data) {
     generation++;
     user = data.user;
@@ -268,7 +290,7 @@ export function mountAdmin(root, options = {}) {
     }
     if (!["staff", "admin"].includes(user.role)) {
       root.innerHTML =
-        '<section class="panel auth"><h1>需要客服权限</h1><p>当前账号为客户账号。请退出后使用获邀客服账号登录。</p><div id="message" role="status" class="notice" hidden></div></section>';
+        '<section class="panel auth"><h1>需要客服权限</h1><p>当前账号未获客服或管理员权限。客户可返回官网查看自己的订单；工作人员请联系管理员核对邀请与权限，再退出并使用已开通的工作账号登录。</p><a href="/">返回官网查单</a><div id="message" role="status" class="notice" hidden></div></section>';
       renderIdentity();
       return;
     }
@@ -277,7 +299,7 @@ export function mountAdmin(root, options = {}) {
       data.checkoutMode,
     )
       ? (data.checkoutMode === "zpay" ? "ZPAY 支付宝" : "支付宝") +
-        "自动收款 · 客户提交后由客服人工办理"
+        "自动收款 · 新会员订单核账后自动进入人工办理队列"
       : "网站收款方式 · 人工发送收款链接与核销";
     const consultations = el("section", undefined, "panel consultations");
     consultations.innerHTML =
@@ -348,6 +370,16 @@ export function mountAdmin(root, options = {}) {
               : "客户"),
       ),
     );
+    const profile = el("details", undefined, "profile");
+    profile.append(el("summary", "个人资料"));
+    const details = el("dl");
+    for (const [key, value] of [
+      ["用户名", user.username],
+      ["角色", user.role === "admin" ? "管理员" : user.role === "staff" ? "客服" : "客户"],
+      ["工作邮箱", typeof user.email === "string" && user.email ? user.email : "未提供"],
+    ]) details.append(el("dt", key), el("dd", value));
+    profile.append(details);
+    identity.append(profile);
     const button = el("button", "退出");
     identity.append(button);
     button.addEventListener("click", async () => {
@@ -516,7 +548,7 @@ export function mountAdmin(root, options = {}) {
     q("#alerts").textContent =
       "有 " +
       notices +
-      " 项新动态（新单 / 客服请求 / 付款上报 / 已收款或客户已提交 / 售前咨询），请查看工作台。点此清除提醒。";
+      " 项新动态（新单 / 客服请求 / 付款上报 / 已收款或待人工办理 / 售前咨询），请查看工作台。点此清除提醒。";
     if (win.Notification?.permission === "granted") {
       try {
         new win.Notification(
@@ -555,7 +587,7 @@ export function mountAdmin(root, options = {}) {
       items.filter(needsRecharge).length +
       " 笔" +
       (items.some((o) => needsRecharge(o) && o.fulfillment)
-        ? "（已提交可办理 " +
+        ? "（可开始办理 " +
           items.filter(
             (o) =>
               needsRecharge(o) &&
@@ -701,7 +733,7 @@ export function mountAdmin(root, options = {}) {
         ["用途", purposes[f.purpose]],
         ["地区", regionLabel(f.region)],
         ["金额构成", o.price === null ? "待报价" : breakdown(o.price, f.fee)],
-        ["预计办理", `${f.minutes} 分钟（自客户提交起，人工办理估算）`],
+        ["预计办理", `${f.minutes} 分钟（${f.autoSubmit ? "自核账入队起" : "自客户提交起"}，人工办理估算）`],
       ])
         dl.append(el("dt", key), el("dd", value));
       const wait = el("p", undefined, "notice fulfillment-wait");
@@ -709,7 +741,11 @@ export function mountAdmin(root, options = {}) {
         wait.textContent = "本单" + stageLabel(o) + "，预计办理计时已结束。";
       else if (f.claimState !== "claimed")
         wait.textContent =
-          f.claimState === "ready"
+          f.autoSubmit
+            ? f.claimState === "ready"
+              ? "已收款，办理状态尚未同步。请刷新核对；持续异常请联系管理员。"
+              : "等待核实收款；核账后自动进入人工办理队列，预计时间尚未开始。"
+            : f.claimState === "ready"
             ? "已收款·待客户提交。客户尚未提交办理请求，预计时间尚未开始。"
             : "等待收款与客户提交，预计时间尚未开始。";
       else {
@@ -718,12 +754,12 @@ export function mountAdmin(root, options = {}) {
           Math.floor((Date.now() / 1000 - f.claimedAt) / 60),
         );
         const late = elapsed >= f.minutes;
-        wait.textContent = `客户已提交 ${elapsed} 分钟 · ${late ? "已超过预计时间，请及时跟进" : "预计还需约 " + (f.minutes - elapsed) + " 分钟"}。预计时间不代表实际完成承诺，以人工交付结果为准。`;
+        wait.textContent = `${f.autoSubmit ? "核账入队已" : "客户已提交"} ${elapsed} 分钟 · ${late ? "已超过预计时间，请及时跟进" : "预计还需约 " + (f.minutes - elapsed) + " 分钟"}。预计时间不代表实际完成承诺，以人工交付结果为准。`;
         wait.classList.toggle("late", late);
       }
       if (f.claimedAt !== null)
         dl.append(
-          el("dt", "客户提交"),
+          el("dt", f.autoSubmit ? "核账入队" : "客户提交"),
           el("dd", new Date(f.claimedAt * 1000).toLocaleString("zh-CN")),
         );
       detail.insertBefore(wait, q("#discard"));
@@ -736,7 +772,7 @@ export function mountAdmin(root, options = {}) {
         "用途：" + purposes[f.purpose],
         "地区：" + regionLabel(f.region),
         "金额：" + (o.price === null ? "待报价" : breakdown(o.price, f.fee)),
-        "预计：" + f.minutes + " 分钟（自客户提交起）",
+        "预计：" + f.minutes + (f.autoSubmit ? " 分钟（自核账入队起）" : " 分钟（自客户提交起）"),
         "进度：" + stageLabel(o),
       ].join("\n");
       const copy = el("button", "复制办理工单");
@@ -1003,7 +1039,7 @@ export function mountAdmin(root, options = {}) {
     form.id = "offer-form";
     form.hidden = true;
     form.innerHTML =
-      '<h3>会员办理设置</h3><p class="note">每个商品单独设置服务费，0 表示不收服务费。默认和地区售价均为含费总价，不会另加费用。已有订单保留原快照。</p><label>会员商品<select name="service"></select></label><div class="offer-fields"><label>服务费（元）<input name="fee" type="number" min="0" max="9999" step="1" required></label><label>预计办理（分钟）<input name="minutes" type="number" min="1" max="10080" step="1" required></label></div><p id="offer-preview" class="note" aria-live="polite"></p><h3>地区含费总价</h3><p class="note">留空即关闭该地区；默认总价通过「未来订单价格」设置。</p><div id="offer-regions" class="offer-regions"></div><button type="submit">保存办理设置</button>';
+      '<h3>会员办理设置</h3><p class="note">每个商品单独设置服务费，0 表示不收服务费。默认和地区售价均为含费总价，不会另加费用。已有订单保留原快照。</p><label>会员商品<select name="service"></select></label><div class="offer-fields"><label>服务费（元）<input name="fee" type="number" min="0" max="9999" step="1" required></label><label>内部跟进参考（分钟）<input name="minutes" type="number" min="1" max="10080" step="1" required></label></div><p id="offer-preview" class="note" aria-live="polite"></p><h3>地区含费总价</h3><p class="note">各地区总价独立保存，留空即关闭该地区。有地区报价时，官网只开放已填写的地区。全部留空后，官网使用默认总价或询价。桌面版也使用默认总价。在「未来订单价格」单独修改默认总价，不会联动地区价格。</p><button id="fill-region-prices" type="button">将当前默认总价填入全部地区</button><p class="note">此操作覆盖本页地区输入；核对后仍需保存并确认才生效。</p><div id="offer-regions" class="offer-regions"></div><button type="submit">保存办理设置</button>';
     q(".settings-grid").append(form);
     for (const [code, label] of regions) {
       const field = el("label", `${label}（${code}）`);
@@ -1021,6 +1057,16 @@ export function mountAdmin(root, options = {}) {
       field.append(input, preview);
       q("#offer-regions").append(field);
     }
+    q("#fill-region-prices").addEventListener("click", () => {
+      const item = catalog.find((item) => item.id === form.elements.service.value);
+      if (!Number.isSafeInteger(item?.price) || item.price <= 0 || item.price > 100000) {
+        message("请先设置有效的默认含费总价，再填入地区。", true);
+        return;
+      }
+      for (const code of regions.keys()) form.elements["region-" + code].value = item.price;
+      previewOffer();
+      message("已填入全部地区，尚未保存。请核对价格后保存并确认。");
+    });
     form.elements.service.addEventListener("change", fillOffer);
     form.addEventListener("input", previewOffer);
     form.addEventListener("submit", (e) => {
@@ -1250,6 +1296,7 @@ export function mountAdmin(root, options = {}) {
       clearAccess();
       win.removeEventListener("pagehide", pageHide);
       win.removeEventListener("pageshow", pageShow);
+      win.removeEventListener("hashchange", activationHash);
       root.replaceChildren();
       resetIdentity();
     },

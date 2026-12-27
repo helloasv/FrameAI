@@ -10,7 +10,7 @@ const shared = import(
 );
 const id = "11111111-1111-4111-8111-111111111111";
 const tick = () => new Promise((resolve) => setImmediate(resolve));
-async function fixture(t, mode = "alipay", extra = {}, offer = null) {
+async function fixture(t, mode = "alipay", extra = {}, offer = { fee: 6, minutes: 30, regions: [] }) {
   const dom = new JSDOM(read("index.html"), {
     url: "https://frameai.invalid/?orders=1",
     runScripts: "outside-only",
@@ -162,7 +162,7 @@ test("missing checkout mode and legacy manual orders preserve reporting", async 
   f.win.history.replaceState(null, "", "/?service=chatgpt-plus#catalog");
   f.win.dispatchEvent(new f.win.PopStateEvent("popstate"));
   await tick();
-  assert.match(f.text(), /人工核销与办理/);
+  assert.match(f.text(), /客服确认后付款/);
 });
 
 test("alipay session explains automatic code and manual delivery before purchase", async (t) => {
@@ -172,9 +172,9 @@ test("alipay session explains automatic code and manual delivery before purchase
   await tick();
   assert.match(f.text(), /自动出码/);
   await f.click('[data-go="buy"]');
-  assert.match(f.text(), /自动生成本单支付宝付款码/);
+  assert.match(f.text(), /下单后扫码支付/);
   assert.match(f.text(), /无需上报/);
-  assert.match(f.text(), /询价和旧单仍需人工确认/);
+  assert.match(f.text(), /客服直接办理/);
 });
 
 const offer = { fee: 6, minutes: 30, regions: [{ region: "US", price: 180 }, { region: "JP", price: 120 }] };
@@ -206,7 +206,7 @@ test("offers show lowest payable total, transparent fee, and selected region/pur
   await submitPurchase(f);
   const first = f.calls.filter(({ url }) => url.endsWith("/purchase")).at(-1).body;
   assert.equal(first.expectedPrice, 180);
-  assert.deepEqual(first.selection, { region: "US", purpose: "renew", fee: 6, minutes: 30 });
+  assert.deepEqual(first.selection, { region: "US", purpose: "renew", fee: 6, minutes: 30, autoSubmit: true });
   await f.click('[data-go="detail"]');
   await f.click('[data-purpose="upgrade"]');
   await f.click('[data-go="buy"]');
@@ -215,9 +215,10 @@ test("offers show lowest payable total, transparent fee, and selected region/pur
   assert.notEqual(first.requestId, second.requestId);
   assert.equal(second.selection.purpose, "upgrade");
 });
-test("no offer preserves purchase payload without selection", async (t) => {
+test("extras preserve purchase payload without membership selection", async (t) => {
   const f = await fixture(t);
-  await openDetail(f);
+  await f.click('[data-go="catalog"]');
+  await f.click('[data-item="codex-credits"]');
   assert.equal(f.doc.querySelector("[data-region]"), null);
   await f.click('[data-go="buy"]');
   await submitPurchase(f);
@@ -234,11 +235,11 @@ test("paid owner sees code and claims without retyping, then sees real progress"
   await f.click('[data-go="claim"]');
   assert.deepEqual(f.calls.find(({ url }) => url.endsWith("/claim")).body, { orderId: id, cdk: fulfillment.cdk });
   assert.equal(f.doc.querySelector('[data-go="claim"]'), null);
-  assert.match(f.text(), /已提交 · 等待人工办理/);
-  assert.match(f.text(), /预计排队约 30 分钟/);
+  assert.match(f.text(), /已收款 · 待充值/);
+  assert.doesNotMatch(f.text(), /排队|分钟/);
   f.state.status = { ...f.state.status, fulfillment: { ...f.state.status.fulfillment, claimedAt: 1 } };
   await f.click('[data-go="refresh"]');
-  assert.match(f.text(), /已超过预计时间/);
+  assert.doesNotMatch(f.text(), /已超过预计时间/);
   assert.ok(f.doc.querySelector('[data-go="support"]'));
 });
 test("ZPAY waiting payment has no manual report and refresh failures remove QR", async (t) => {
@@ -263,14 +264,83 @@ test("status validation confines ZPAY URLs to its exact allowed path and mode", 
 });
 
 test("null default offer stays an inquiry without selection or fee total", async (t) => {
-  const f = await fixture(t, "zpay", {}, offer);
+  const f = await fixture(t, "zpay");
   f.state.catalogPrice = null;
   await f.click('[data-go="catalog"]');
   await f.click('[data-item="chatgpt-plus"]');
-  assert.match(f.doc.querySelector('[data-region="default"]').textContent, /待报价/);
+  assert.match(f.text(), /待报价/);
+  assert.equal(f.doc.querySelector("[data-region]"), null);
   await f.click('[data-go="buy"]');
   await submitPurchase(f);
   const request = f.calls.find(({ url }) => url.endsWith("/purchase")).body;
   assert.equal(request.expectedPrice, null);
   assert.equal(Object.hasOwn(request, "selection"), false);
+});
+
+test("eight named regions, no implicit choice, visible total and stable focus", async (t) => {
+  const entries = ["CL","DE","EG","JP","MX","PH","SE","US"].map((region,i) => ({ region, price: 150 + i }));
+  const f = await fixture(t, "manual", {}, { ...offer, regions: entries });
+  await f.click('[data-go="catalog"]');
+  const cards = [...f.doc.querySelectorAll(".product")];
+  assert.equal(cards.length, 15);
+  for (const card of cards) {
+    const pathName = card.querySelector("img.artwork").getAttribute("src");
+    assert.match(pathName, /^\/art\/(chatgpt|claude|google|tools)\.webp$/);
+    const bytes = fs.readFileSync(path.join(__dirname, pathName));
+    assert.equal(bytes.subarray(8,12).toString(), "WEBP");
+  }
+  assert.equal(cards[0].querySelector(".cost b").textContent, "¥150 起");
+  await f.click('[data-item="chatgpt-plus"]');
+  const regionButtons = [...f.doc.querySelectorAll("[data-region]")];
+  assert.deepEqual(regionButtons.map(b => b.dataset.region), ["PH","US","CL","JP","EG","DE","MX","SE"]);
+  assert.equal(f.doc.querySelector('[data-region][aria-pressed="true"]'), null);
+  assert.doesNotMatch(f.text(), /排队|预计|分钟|办理码|退款/);
+  await f.click('[data-go="buy"]');
+  assert.equal(f.doc.querySelector("#purchase"), null);
+  assert.equal(f.doc.activeElement, regionButtons[0]);
+  await f.click('[data-region="PH"]');
+  assert.equal(f.doc.activeElement, regionButtons[0]);
+  assert.equal(f.doc.querySelector(".total").textContent, "¥155");
+  await f.click('[data-region="US"]');
+  assert.equal(f.doc.querySelector(".total").textContent, "¥157");
+  assert.equal(f.doc.querySelectorAll('[data-region][aria-pressed="true"]').length, 1);
+  await f.click('[data-go="buy"]');
+  assert.match(f.text(), /美国 · 新开通/);
+  assert.doesNotMatch(f.text(), /分钟|排队|预计|办理码/);
+});
+test("removing a quote cannot silently move the buyer to another region or the default", async (t) => {
+  const terms = { ...offer };
+  const f = await fixture(t, "manual", {}, terms);
+  await openDetail(f);
+  await f.click('[data-region="US"]');
+  await f.click('[data-go="buy"]');
+  terms.regions = [];
+  await f.click('[data-go="detail"]');
+  assert.match(f.text(), /美国报价已下架/);
+  assert.ok(f.doc.querySelector('[data-go="buy"]').disabled);
+  assert.equal(f.doc.querySelector('[data-region]'), null);
+  await f.click('[data-go="resetRegion"]');
+  assert.equal(f.doc.querySelector(".total").textContent, "¥139");
+});
+test("missing membership terms block purchase", async (t) => {
+  const f = await fixture(t, "manual", {}, null);
+  await openDetail(f);
+  assert.ok(f.doc.querySelector('[data-go="buy"]').disabled);
+});
+test("paid auto handoff advances on staff status only, with no redeem button or timer", async (t) => {
+  const entry = { ...fulfillment, autoSubmit: true, cdk: undefined, claimState: "claimed", claimedAt: 1 };
+  const f = await fixture(t, "zpay", { stage: "paid", paymentState: "paid", paymentUrl: null, fulfillment: entry });
+  await f.click("[data-order]");
+  const { validStatus } = await shared;
+  assert.equal(validStatus({ ...f.state.status, fulfillment: { ...entry, cdk: fulfillment.cdk } }, id), false);
+  assert.equal(validStatus({ ...f.state.status, fulfillment: { ...entry, claimState: "ready" } }, id), false);
+  for (const stage of ["paid", "processing", "done"]) {
+    f.state.status = { ...f.state.status, stage };
+    await f.click('[data-go="refresh"]');
+    assert.equal(f.doc.querySelector("[data-stage]").dataset.stage, stage);
+    assert.doesNotMatch(f.text(), /排队|分钟|预计|办理码/);
+    assert.equal(f.doc.querySelector("[data-go=claim]"), null);
+    assert.equal(!!f.doc.querySelector('a[href="https://chatgpt.com/"]'), stage === "done");
+  }
+  assert.match(f.text(), /ChatGPT → 设置 → 订阅/);
 });

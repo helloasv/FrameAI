@@ -26,7 +26,7 @@ SERVICE_IDS = (
 )
 GUIDANCE_IDS = {"install", "setup"}
 SERVICES = {service: (service, {"install": 29, "setup": 59}.get(service)) for service in SERVICE_IDS}
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 MEMBERSHIPS = set(SERVICE_IDS) - GUIDANCE_IDS - {"codex-credits"}
 REGIONS = ("US", "PH", "CL", "JP", "EG", "DE", "MX", "SE")
 PURPOSES = ("open", "upgrade", "renew")
@@ -79,11 +79,13 @@ def checked_terms(value):
 
 
 def checked_selection(value):
-    fields(value, ("region", "purpose", "fee", "minutes"))
+    fields(value, ("region", "purpose", "fee", "minutes"), ("autoSubmit",))
     checked_terms(value)
     if value["purpose"] not in PURPOSES or value["region"] not in ("default", *REGIONS):
         raise PortalError(400, "invalid_selection")
-    return value
+    if "autoSubmit" in value and type(value["autoSubmit"]) is not bool:
+        raise PortalError(400, "invalid_selection")
+    return {key: item for key, item in value.items() if key != "autoSubmit" or item}
 
 
 def cli_price(value):
@@ -289,6 +291,9 @@ class Store:
                     order_id TEXT PRIMARY KEY REFERENCES portal_order_owners(order_id) ON DELETE CASCADE,
                     region TEXT NOT NULL, purpose TEXT NOT NULL, fee INTEGER NOT NULL, minutes INTEGER NOT NULL,
                     cdk TEXT UNIQUE, claimed_at INTEGER CHECK(claimed_at IS NULL OR cdk IS NOT NULL))""")
+            if version < 7:
+                db.execute("""ALTER TABLE fulfillments ADD COLUMN auto_submit INTEGER NOT NULL
+                    DEFAULT 0 CHECK(auto_submit IN (0,1))""")
             db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
 
     def catalog(self, offers=False):
@@ -384,9 +389,14 @@ class Store:
                     raise Conflict()
                 if old["service"] != value["service"] or old["email"] != value["email"]:
                     raise Conflict()
-                options = db.execute("SELECT region,purpose,fee,minutes FROM fulfillments WHERE order_id=?",
+                options = db.execute("SELECT region,purpose,fee,minutes,auto_submit FROM fulfillments WHERE order_id=?",
                                      (old["order_id"],)).fetchone()
-                if ((dict(options) if options else None) != choice or
+                previous = None
+                if options:
+                    previous = {key: options[key] for key in ("region", "purpose", "fee", "minutes")}
+                    if options["auto_submit"]:
+                        previous["autoSubmit"] = True
+                if (previous != choice or
                         (choice and old["receipt_price"] != value["expectedPrice"])):
                     raise Conflict()
                 # Idempotent response is the original receipt, even after admin updates.
@@ -397,6 +407,11 @@ class Store:
                 terms = db.execute("SELECT fee,minutes FROM membership_offers WHERE service=?",
                                    (value["service"],)).fetchone()
                 if not terms or tuple(terms) != (choice["fee"], choice["minutes"]):
+                    raise PriceChanged()
+                # A new checkout that saw only a standard price must reselect
+                # after the first regional offers go live. Keep old clients intact.
+                if choice["region"] == "default" and choice.get("autoSubmit") and db.execute(
+                        "SELECT 1 FROM regional_prices WHERE service=? LIMIT 1", (value["service"],)).fetchone():
                     raise PriceChanged()
                 if choice["region"] != "default":
                     region = db.execute("SELECT price FROM regional_prices WHERE service=? AND region=?",
@@ -419,9 +434,9 @@ class Store:
             if owner is not None:
                 db.execute("INSERT INTO portal_order_owners VALUES (?,?)", (order_id, owner))
                 if choice:
-                    db.execute("""INSERT INTO fulfillments(order_id,region,purpose,fee,minutes)
-                                  VALUES (?,?,?,?,?)""", (order_id, choice["region"], choice["purpose"],
-                                                       choice["fee"], choice["minutes"]))
+                    db.execute("""INSERT INTO fulfillments(order_id,region,purpose,fee,minutes,auto_submit)
+                                  VALUES (?,?,?,?,?,?)""", (order_id, choice["region"], choice["purpose"],
+                                                       choice["fee"], choice["minutes"], int(choice.get("autoSubmit", False))))
             if self.gateway is not None and owner is not None and price is not None:
                 if self.checkout_mode == "zpay":
                     # Only the purchase location in the loopback proxy supplies this value.
@@ -517,12 +532,16 @@ class Store:
             self._issue_code(db, intent["order_id"])
             self.audit(db, self.checkout_mode, "payment_verified", intent["order_id"])
 
-    @staticmethod
-    def _issue_code(db, order_id):
+    def _issue_code(self, db, order_id):
         # A reference for the order owner, never a bearer token or proof of payment.
         alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
         code = "FA-" + "-".join("".join(secrets.choice(alphabet) for _ in range(5)) for _ in range(4))
         db.execute("UPDATE fulfillments SET cdk=? WHERE order_id=? AND cdk IS NULL", (code, order_id))
+        submitted = db.execute("""UPDATE fulfillments SET claimed_at=?
+            WHERE order_id=? AND auto_submit=1 AND claimed_at IS NULL AND cdk IS NOT NULL""",
+            (int(time.time()), order_id))
+        if submitted.rowcount:
+            self.audit(db, "owner", "auto_submit", order_id)
 
     @staticmethod
     def _fulfillment_fields(db, order_id, *, include_code=False):
@@ -532,7 +551,9 @@ class Store:
         details = {key: row[key] for key in ("region", "purpose", "fee", "minutes")}
         details.update(claimState="claimed" if row["claimed_at"] is not None else "ready" if row["cdk"] else "unpaid",
                        claimedAt=row["claimed_at"])
-        if include_code and row["cdk"]:
+        if row["auto_submit"]:
+            details["autoSubmit"] = True
+        if include_code and row["cdk"] and not row["auto_submit"]:
             details["cdk"] = row["cdk"]
         return {"fulfillment": details}
 

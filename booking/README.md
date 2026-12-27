@@ -1,4 +1,4 @@
-# FrameAI orders · v6
+# FrameAI orders · v7
 
 Python 3.10+ with local SQLite, bound to 127.0.0.1:18761 behind Nginx. Customers can submit an order, look up its progress, request support or report a payment. Manual payment remains the default. Either the optional [Alipay adapter](ALIPAY.md) or [ZPAY adapter](ZPAY.md) creates an order-specific QR, verifies settlement and reports work to staff. There is no provider sign-in, automatic email or third-party fulfilment. Keep the database, contacts, order links, receipts and credentials out of source and logs.
 
@@ -15,7 +15,11 @@ Serve the new storefront and `/admin` on the same HTTPS origin. Use the exact pr
 
 The website requests the catalog with `X-FrameAI-Offers: 1`. Eligible membership entries include an offer with a service fee included in the total, estimated processing minutes and a list of explicitly priced regions. Unpriced regions do not appear. Older clients retain their original catalog. The default price and each regional price are independent whole-CNY totals. A blank default is an inquiry. The fee must be below every active total. Administrators replace the region list with `POST /api/portal/offer` and fields service, fee, minutes, regions (array of region and price). To disable a region, omit its row. Use the separate price route for the default total.
 
-New priced membership requests carry a selection object with region, purpose, fee and minutes. The server validates the offer under a write lock and snapshots the selected terms and total. A stale submission must be reviewed again. Only the verified payment transition for such an order issues a single code. The order owner can see it in authenticated order status and submit it using `POST /api/portal/claim` with orderId and cdk. Replays do not issue another code, reset the queue or duplicate work. The code alone cannot authenticate anyone or prove payment. Staff can begin work only after submission and mark completion only after actual manual delivery. The estimate starts with submission and does not change an order’s stage. No provider credentials or SMS codes are accepted. Orders without this snapshot keep their original fulfillment path.
+New priced website membership requests include region, purpose, fee, minutes and `autoSubmit: true` in the selection. Once any region has a price, the new buyer must select an enabled region. Without regional prices the website uses the default or requests a quote. A write transaction checks the current terms and saves the selection and inclusive total. Stale selections require review.
+
+Verified settlement atomically issues the internal code and records submission once for new automatic handoffs. Neither the buyer nor the operator sees this code. Payment and manual delivery remain separate events. Only staff can start work and confirm actual completion. Estimates are internal and never advance a stage. No third-party passwords or SMS codes are accepted.
+
+Without the flag, an existing selection still needs its original owner to submit the code with `POST /api/portal/claim` using orderId and cdk. A code alone cannot identify a user or prove payment. Replays preserve the original submission. Orders without a selection retain their previous workflow.
 
 ## Public contract
 
@@ -95,7 +99,7 @@ Default `FRAMEAI_DB=/var/lib/frameai-booking/orders.sqlite3` is set explicitly i
 both service units. The database is mode 0600 in a mode 0700 directory; SQLite
 journals inherit umask 0077. Do not set the database to a shared directory: the
 application enforces mode 0700 on its direct parent. Code is root-owned and the
-service user cannot edit it. Schema creation and the v6 migration run automatically at startup; review the
+service user cannot edit it. Schema creation and the v7 migration run automatically at startup; review the
 migration and rollback section before upgrading a database with retained orders. Keep SQLite files off NFS/network shares.
 
 Merge `nginx.example.conf` into the existing Nginx configuration: zone directives
@@ -131,11 +135,15 @@ A merchant must handle expired links, disputes, transaction closure and refunds 
 
 ## Migration and rollback
 
-Stop writers and the prune timer. Back up SQLite consistently outside the site in a 0700 directory with 0600 files. Preserve the same retention boundary. Upgrade the CLI and service together. Run the synthetic tests and check the restricted Nginx POST route and rate limits. The migration uses a write transaction and sets user_version=6. Pre-v2 databases first migrate to the ten-column order layout. Existing order values and catalog prices are preserved. The progress table has a cascading foreign key to orders. Older confirmed and done rows become legacy_confirmed or legacy_done without assuming payment. Verify both directions of the original order and price comparisons, foreign keys, health and the prune timer.
+Stop writers and the prune timer. Back up SQLite consistently outside the site in a 0700 directory with 0600 files. Preserve the same retention boundary. Upgrade the CLI and service together. Run the synthetic tests and check the restricted Nginx POST route and rate limits. The migration uses a write transaction and sets user_version=7. Pre-v2 databases first migrate to the ten-column order layout. Existing order values and catalog prices are preserved. The progress table has a cascading foreign key to orders. Older confirmed and done rows become legacy_confirmed or legacy_done without assuming payment. Verify both directions of the original order and price comparisons, foreign keys, health and the prune timer.
 
 Upgrading v3 to v4 adds account, session, invitation, ownership, consultation, audit and global contact tables within a write transaction. No old order is assigned to a new user. Check all existing orders, catalog rows and order_progress rows in both directions before reopening intake. Test anonymous desktop compatibility and the separate authenticated routes.
 
-A pre-upgrade backup may only be restored before intake resumes and when no newer writes would be lost. Once v6 accepts orders, retain the v6 service, database and a claim-capable frontend. Old frontends cannot submit a paid order for processing. Do not downgrade the live database.
+A pre-upgrade backup may only be restored before intake resumes and when no newer writes would be lost. Once v7 accepts orders, keep a compatible backend and a frontend that supports both automatic handoff and legacy claims. Do not downgrade the live database.
+
+### v6 to v7
+
+Pause intake and the cleanup timer, take a consistent backup and apply the additive transaction. The new `fulfillments.auto_submit` column defaults to zero for every previous row. Compare all pre-existing columns in both directions, run integrity and foreign-key checks, and confirm no old code or submission changed. Configure regional totals separately via the workbench. Review the enabled choices and confirm that existing default totals, payment configuration and timer are unchanged. No new proxy routes are needed.
 
 ### v5 to v6
 

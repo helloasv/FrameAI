@@ -95,7 +95,9 @@ async function scenario() {
     const idle=()=>!el('#membership[aria-busy="true"]');
     await import(pathToFileURL(join(__dirname,"store.js")).href);
     await until(()=>el('[data-go="buy"]')&&idle(),"offer");
-    assert.match(el(".fee-breakdown").textContent,/144 .*6 .*150/);
+    assert.deepEqual(Array.from(window.document.querySelectorAll("[data-region]")).map(node=>node.dataset.region),["US"],"only enabled regions are offered");
+    assert.equal(el('[data-region][aria-pressed="true"]'),null,"region requires explicit choice");
+    assert.ok(el('[data-purpose="open"][aria-pressed="true"]'),"purpose defaults to open");
     el('[data-region="US"]').click();
     await until(()=>el('[data-region="US"][aria-pressed=true]') && idle(),"choose region");
     el('[data-purpose="renew"]').click();
@@ -103,6 +105,7 @@ async function scenario() {
     assert.match(el(".fee-breakdown").textContent,/174 .*6 .*180/);
     el('[data-go="buy"]').click();
     await until(()=>el("#purchase")&&idle(),"confirmation");
+    assert.equal((await buyer.api("orders")).items.length,0,"confirmation waits for consent");
     el('#purchase input[name="consent"]').checked=true;
     el("#purchase").dispatchEvent(new window.Event("submit",{bubbles:true,cancelable:true}));
     await until(()=>el("#qr svg path")&&idle(),"signed QR");
@@ -113,6 +116,7 @@ async function scenario() {
     const id=list[0].orderId;
     const stage=async()=> (await buyer.api("status",{orderId:id,action:"read"})).stage;
     assert.equal(list[0].price,180);
+    assert.deepEqual(sent[0].selection,{region:"US",purpose:"renew",fee:6,minutes:25,autoSubmit:true});
     assert.equal(list[0].paymentMode,"zpay");
     assert.equal(list[0].merchantOrder,undefined);
     assert.equal(list[0].fulfillment.claimState,"unpaid");
@@ -136,18 +140,19 @@ async function scenario() {
     assert.ok(admin("#detail").textContent.includes(merchantOrder));
     assert.equal(new URLSearchParams(payment.query).get("out_trade_no"),merchantOrder);
     assert.match(admin("#detail").textContent,/美国/);
-    assert.equal(admin("#detail").textContent.includes("开始人工办理"),false);
-    await until(()=>el('[data-claim-state="ready"]')&&idle(),"automatic status refresh");
+    assert.ok(admin("#detail").textContent.includes("开始人工办理"),"verified paid order is ready for staff");
+    await until(()=>el('[data-stage="paid"]')&&idle(),"automatic status refresh");
     assert.ok(!el("#qr")&&!el('[data-go="pay"]'));
-    const cdk=el(".claim-code code").textContent;
-    assert.ok(cdk.startsWith("FA-"));
-    assert.ok(!JSON.stringify(await staff.api("queue")).includes(cdk));
-    el('[data-go="claim"]').click();
-    await until(()=>el('[data-claim-state="claimed"]')&&idle(),"owner request");
+    const claimed=await buyer.api("status",{orderId:id,action:"read"});
+    assert.equal(claimed.fulfillment.autoSubmit,true);
+    assert.equal(claimed.fulfillment.claimState,"claimed");
+    assert.ok(Number.isInteger(claimed.fulfillment.claimedAt));
+    assert.equal(Object.hasOwn(claimed.fulfillment,"cdk"),false);
+    assert.ok(!el('.claim-code')&&!el('[data-go="claim"]'),"paid order needs no customer handoff");
+    assert.ok(!el('.fulfillment-timer'),"order page omits timers");
     await workbench.refresh();
-    assert.equal(notifications.length,before+2);
+    assert.equal(notifications.length,before+1,"one alert for already-ready paid order");
     assert.ok(!JSON.stringify(notifications).includes("@example.invalid"));
-    assert.match(admin("#detail").textContent,/25 分钟/);
     const action = label => Array.from(desk.window.document.querySelectorAll("#detail button")).find(b=>b.textContent===label);
     for(const [label,next] of [["开始人工办理","processing"],["确认已实际交付","done"]]){
       await until(()=>action(label),"staff "+label);
@@ -160,11 +165,18 @@ async function scenario() {
     }
     await callback(payment.query,true);
     assert.equal(await stage(),"done");
-    assert.deepEqual(await request({op:"counts",id}),{orders:1,amount:"180.00",events:{payment_verified:1,claim:1,confirmed:1,done:1}});
-    const fallback=await buyer.api("purchase",{...sent[0],requestId:randomUUID(),expectedPrice:150,selection:{...sent[0].selection,region:"default"}},201);
+    assert.deepEqual(await request({op:"counts",id}),{orders:1,amount:"180.00",events:{payment_verified:1,auto_submit:1,confirmed:1,done:1}});
+    const stale=await buyer.api("purchase",{...sent[0],requestId:randomUUID(),expectedPrice:150,selection:{...sent[0].selection,region:"default"}},409);
+    assert.equal(stale.error,"price_changed");
+    const fallback=await buyer.api("purchase",{...sent[0],requestId:randomUUID()},201);
     assert.equal((await request({op:"reconcile",id:fallback.orderId})).count,1);
-    assert.equal((await buyer.api("status",{orderId:fallback.orderId,action:"read"})).fulfillment.claimState,"ready");
-    console.log("Offline ZPAY passed: admin fee & region, actual total, isolated QR, signed GET and query cross-check, duplicate settlement, CDK, staff alert, processing, completion and missed notification.");
+    const recovered=await buyer.api("status",{orderId:fallback.orderId,action:"read"});
+    assert.equal(recovered.fulfillment.claimState,"claimed");
+    assert.equal(recovered.fulfillment.autoSubmit,true);
+    assert.ok(Number.isInteger(recovered.fulfillment.claimedAt));
+    assert.equal(Object.hasOwn(recovered.fulfillment,"cdk"),false);
+    assert.equal((await request({op:"counts",id:fallback.orderId})).events.auto_submit,1);
+    console.log("Offline ZPAY passed: admin fee & region, actual total, isolated QR, signed GET and query cross-check, duplicate settlement, automatic handoff, one staff alert, processing, completion and missed notification.");
   } finally {
     workbench?.destroy();
     desk?.window.close();browser?.window.close();

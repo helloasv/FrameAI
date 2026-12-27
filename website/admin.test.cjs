@@ -25,10 +25,10 @@ const order = (extra = {}) => ({
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 async function fixture(
   t,
-  { role = "staff", queue = [order()], session, handler } = {},
+  { role = "staff", queue = [order()], session, handler, url = "https://frameai.invalid/admin" } = {},
 ) {
   const dom = new JSDOM(read("admin.html"), {
-    url: "https://frameai.invalid/admin",
+    url,
   });
   const win = dom.window,
     doc = win.document,
@@ -405,7 +405,9 @@ test("login uses independent credentials and network failure keeps retry availab
   await f.submit("#auth-form");
   assert.match(f.get("#message").textContent, /无法连接/);
   assert.equal(f.get("[type=submit]").disabled, false);
+  assert.equal(f.get("[name=password]").value, "");
   fail = false;
+  f.input("[name=password]", "synthetic-password");
   await f.submit("#auth-form");
   assert.ok(f.get("#orders"));
   assert.deepEqual(f.calls.find((x) => x.url.endsWith("/login")).body, {
@@ -889,4 +891,74 @@ test("margin calculator rejects invalid decimals without stale estimates or requ
   }
   await tick();
   assert.equal(f.calls.length, before);
+});
+
+
+test("activation entry keeps URL secrets out of private fields and clears them on mode switch", async (t) => {
+  const f = await fixture(t, { session: { user: null }, url: "https://frameai.invalid/admin?invite=ignored-secret#activate" });
+  assert.equal(f.get("[data-mode=register]").getAttribute("aria-selected"), "true");
+  assert.match(f.get("#auth-help").textContent, /设置自己的用户名和密码/);
+  assert.equal(f.get("[name=invite]").value, "");
+  assert.equal(f.get("[name=invite]").type, "password");
+  assert.equal(f.get("[name=password]").autocomplete, "new-password");
+  f.input("[name=password]", "synthetic-password");
+  f.input("[name=invite]", "synthetic-invite");
+  await f.click("#password-toggle");
+  assert.equal(f.get("[name=password]").type, "text");
+  assert.equal(f.get("#password-toggle").getAttribute("aria-pressed"), "true");
+  await f.click("[data-mode=login]");
+  assert.equal(f.get("[name=password]").value, "");
+  assert.equal(f.get("[name=password]").type, "password");
+  assert.equal(f.get("[name=invite]").value, "");
+  assert.equal(f.get("[name=invite]").disabled, true);
+  assert.equal(f.calls.length, 1);
+  f.win.location.hash = "activate";
+  f.win.dispatchEvent(new f.win.HashChangeEvent("hashchange"));
+  assert.equal(f.get("[data-mode=register]").getAttribute("aria-selected"), "true");
+});
+
+test("compact profile uses returned session fields safely and disappears on logout", async (t) => {
+  const f = await fixture(t, { session: { user: { username: "<b>staff</b>", role: "admin", email: "work@example.invalid", password: "never-render" } } });
+  const profile = f.get("#identity .profile");
+  assert.equal(profile.open, false);
+  assert.match(profile.textContent, /<b>staff<\/b>.*管理员.*work@example.invalid/);
+  assert.equal(profile.querySelector("b,input"), null);
+  assert.doesNotMatch(profile.textContent, /never-render/);
+  await f.click("#identity button");
+  assert.equal(f.get("#identity .profile"), null);
+});
+
+test("new fulfillment auto-submission shows payment queue timing without another customer step", async (t) => {
+  const f = await fixture(t, { queue: [order({ stage: "paid", fulfillment: fulfillment({ autoSubmit: true, claimState: "claimed", claimedAt: Math.floor(Date.now() / 1000) - 60 }) })] });
+  await f.click(".order-open");
+  assert.match(f.get("#detail").textContent, /核账入队/);
+  assert.doesNotMatch(f.get("#detail").textContent, /客户提交/);
+  assert.match(f.get("#detail .actions").textContent, /开始人工办理/);
+  assert.equal(f.get("#alerts").hidden, false);
+  f.state.queue = [order({ fulfillment: fulfillment({ autoSubmit: true, claimState: "unpaid" }) })];
+  await f.poll();
+  assert.match(f.get(".fulfillment-wait").textContent, /核账后自动进入人工办理队列/);
+  assert.doesNotMatch(f.get("#detail").textContent, /客户提交/);
+  f.state.queue = [order({ fulfillment: fulfillment({ autoSubmit: "true" }) })];
+  await f.poll();
+  assert.match(f.get("#message").textContent, /订单数据异常/);
+});
+
+test("region totals can be filled explicitly without saving or changing the default", async (t) => {
+  const f = await fixture(t, { role: "admin", handler: async (url) => url === "/api/catalog" ? { body: { items: [{ id: "chatgpt-plus", price: 150, offer }] } } : undefined });
+  await tick();
+  assert.match(f.get("#offer-form").textContent, /默认总价.*不会联动地区价格/);
+  const before = f.calls.length;
+  await f.click("#fill-region-prices");
+  const inputs = [...f.get("#offer-regions").querySelectorAll("input")];
+  assert.equal(inputs.length, 8);
+  assert.ok(inputs.every((input) => input.value === "150"));
+  assert.match(f.get("#message").textContent, /尚未保存/);
+  assert.equal(f.calls.length, before);
+  assert.equal(f.get("dialog").open, false);
+  await f.submit("#offer-form");
+  assert.equal(f.calls.length, before);
+  assert.equal(f.get("dialog").open, true);
+  await f.click("#confirm-yes");
+  assert.equal(f.calls.find((call) => call.url.endsWith("/offer")).body.regions.length, 8);
 });

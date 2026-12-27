@@ -1,4 +1,4 @@
-"""Synthetic v6 offer/owner-claim regression tests; no sockets or provider I/O."""
+"""Synthetic offer/owner-claim regression tests; no sockets or provider I/O."""
 import concurrent.futures
 from email.message import Message
 import hashlib
@@ -115,7 +115,8 @@ class OfferTests(StoreFixture, unittest.TestCase):
     def test_selection_validation_and_unowned_or_nonmembership_rejected(self):
         bad = [dict(selection(), **{field: value}) for field, values in (
             ("region", ["XX", "us", None, []]), ("purpose", ["other", None, []]),
-            ("fee", [True, -1, 1.5]), ("minutes", [False, 0, 10081])) for value in values]
+            ("fee", [True, -1, 1.5]), ("minutes", [False, 0, 10081]),
+            ("autoSubmit", [None, 0, 1, "true", [], {}])) for value in values]
         bad += [dict(selection(), extra="synthetic"), {"region": "US"}]
         for value in bad:
             with self.subTest(value=value), self.assertRaises(booking.PortalError):
@@ -132,6 +133,8 @@ class OfferTests(StoreFixture, unittest.TestCase):
             with self.subTest(changes=changes), self.assertRaises(booking.PriceChanged):
                 self.store.create(dict(self.purchase(), **changes), 1)
         value = dict(self.purchase(), expectedPrice=150, selection=selection(region="default", purpose="renew"))
+        with self.assertRaises(booking.PriceChanged):
+            self.store.create(dict(value, selection=selection(region="default", autoSubmit=True)), 1)
         receipt, _ = self.store.create(value, 1)
         self.assertEqual(receipt["price"], 150)
         self.assertEqual(self.progress(receipt["orderId"])["fulfillment"]["region"], "default")
@@ -213,6 +216,122 @@ class OfferTests(StoreFixture, unittest.TestCase):
         self.assertNotIn(code, json.dumps(audits))
         self.assertNotIn("synthetic@example.invalid", json.dumps(audits))
 
+    def test_auto_submit_idempotency_distinguishes_true_and_normalizes_false(self):
+        for automatic in (False, True):
+            value = dict(self.purchase(), selection=selection(autoSubmit=automatic))
+            receipt, _ = self.store.create(value, 1)
+            normalized = selection(autoSubmit=True) if automatic else selection()
+            self.assertEqual(self.store.create(dict(value, selection=normalized), 1), (receipt, False))
+            with self.assertRaises(booking.Conflict):
+                self.store.create(dict(value, selection=selection(autoSubmit=not automatic)), 1)
+            details = self.progress(receipt["orderId"])["fulfillment"]
+            if automatic:
+                self.assertIs(details["autoSubmit"], True)
+            else:
+                self.assertNotIn("autoSubmit", details)
+            self.assertEqual(details["claimState"], "unpaid")
+            self.assertNotIn("cdk", details)
+
+    def test_authenticated_purchase_accepts_auto_submit_and_keeps_price_lock(self):
+        value = dict(self.purchase(), selection=selection(autoSubmit=True))
+        value.pop("email")
+        with self.assertRaises(booking.PortalError) as error:
+            self.handler("purchase").portal(dict(value))
+        self.assertEqual(error.exception.status, 401)
+        with self.assertRaises(booking.PriceChanged):
+            self.handler("purchase", 1).portal(dict(value, expectedPrice=179))
+        status, receipt = self.handler("purchase", 1).portal(dict(value))
+        self.assertEqual(status, 201)
+        self.assertEqual(receipt["price"], 180)
+        self.assertEqual(self.handler("purchase", 1).portal(dict(value)), (200, receipt))
+        self.assertIs(self.progress(receipt["orderId"])["fulfillment"]["autoSubmit"], True)
+
+    def assert_auto_submitted(self, order_id):
+        details = self.progress(order_id)["fulfillment"]
+        self.assertIs(details["autoSubmit"], True)
+        self.assertEqual(details["claimState"], "claimed")
+        self.assertIsInstance(details["claimedAt"], int)
+        with self.store.connection() as db:
+            row = db.execute("SELECT cdk,claimed_at FROM fulfillments WHERE order_id=?", (order_id,)).fetchone()
+            code, claimed_at = row
+            audits = [dict(row) for row in db.execute("SELECT * FROM portal_audit WHERE order_id=? AND action='auto_submit'", (order_id,))]
+        self.assertRegex(code, r"^FA(?:-[A-Z2-9]{5}){4}$")
+        self.assertEqual(claimed_at, details["claimedAt"])
+        self.assertEqual(len(audits), 1)
+        for result in (details, self.store.portal_orders(), self.store.portal_orders(1), audits):
+            self.assertNotIn(code, json.dumps(result))
+            self.assertNotIn('"cdk"', json.dumps(result))
+        return code, claimed_at
+
+    def test_manual_auto_submit_is_atomic_once_and_allows_fulfillment(self):
+        value = dict(self.purchase(), selection=selection(autoSubmit=True))
+        order_id = self.store.create(value, 1)[0]["orderId"]
+        with self.assertRaises(ValueError):
+            self.store.mutate(order_id, "paid", 180)
+        self.store.mutate(order_id, "paylink", 180, "https://qr.alipay.com/synthetic_auto")
+        with self.assertRaises(ValueError):
+            self.store.mutate(order_id, "paid", 179)
+        before = self.progress(order_id)["fulfillment"]
+        self.assertEqual(before["claimState"], "unpaid")
+        self.assertIsNone(before["claimedAt"])
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            list(pool.map(lambda _: self.store.mutate(order_id, "paid", 180), range(12)))
+        original = self.assert_auto_submitted(order_id)
+        self.store.mutate(order_id, "paid", 180)
+        self.assertEqual(self.assert_auto_submitted(order_id), original)
+        self.store.mutate(order_id, "confirmed")
+        self.store.mutate(order_id, "done")
+        self.assertEqual(self.assert_auto_submitted(order_id), original)
+
+    def test_gateway_auto_submit_requires_verification_and_handles_concurrent_callbacks(self):
+        self.store = booking.Store(self.path, FakeGateway())
+        value = dict(self.purchase(), selection=selection(autoSubmit=True))
+        order_id = self.store.create(value, 1)[0]["orderId"]
+        verified = {"out_trade_no": order_id.replace("-", ""), "amount_fen": 18000, "trade_no": "synthetic_auto_trade"}
+        for result in (dict(verified, amount_fen=17900), dict(verified, out_trade_no="unknown")):
+            with self.assertRaises(ValueError):
+                self.store.accept_payment(result)
+        self.assertEqual(self.progress(order_id)["fulfillment"]["claimState"], "unpaid")
+        with self.assertRaises(ValueError):
+            self.store.mutate(order_id, "paid", 180)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            list(pool.map(lambda _: self.store.accept_payment(verified), range(12)))
+        original = self.assert_auto_submitted(order_id)
+        with self.assertRaises(ValueError):
+            self.store.accept_payment(dict(verified, trade_no="different_synthetic_trade"))
+        self.store.mutate(order_id, "confirmed")
+        self.store.accept_payment(verified)
+        self.assertEqual(self.assert_auto_submitted(order_id), original)
+        with self.store.connection() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM portal_audit WHERE action='payment_verified'").fetchone()[0], 1)
+
+    @unittest.skipIf(sqlite3.sqlite_version_info < (3, 35), "v6 fixture requires SQLite DROP COLUMN")
+    def test_v6_migration_is_additive_and_preserves_existing_ready_code(self):
+        order_id, code = self.paid_order()
+        with self.store.connection() as db:
+            db.execute("ALTER TABLE fulfillments DROP COLUMN auto_submit")
+            db.execute("PRAGMA user_version=6")
+            tables = [row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")]
+            columns = {table: [row[1] for row in db.execute("PRAGMA table_info(" + table + ")")] for table in tables}
+            before = {table: [tuple(row) for row in db.execute("SELECT * FROM " + table)] for table in tables}
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            list(pool.map(lambda _: booking.Store(self.path), range(4)))
+        with self.store.connection() as db:
+            for table in tables:
+                self.assertEqual([tuple(row) for row in db.execute("SELECT " + ",".join(columns[table]) + " FROM " + table)], before[table], table)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 7)
+            self.assertEqual(db.execute("SELECT auto_submit FROM fulfillments").fetchone()[0], 0)
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.execute("UPDATE fulfillments SET auto_submit=2")
+            self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+            self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+        details = self.progress(order_id)["fulfillment"]
+        self.assertNotIn("autoSubmit", details)
+        self.assertEqual(details["cdk"], code)
+        self.assertEqual(details["claimState"], "ready")
+        self.store.claim(1, order_id, code)
+        self.assertEqual(self.progress(order_id)["fulfillment"]["claimState"], "claimed")
+
     def test_expired_claim_is_hidden_and_cleanup_cascades_without_removing_accounts_or_offers(self):
         order_id, code = self.paid_order()
         automatic = booking.Store(self.path, FakeGateway())
@@ -259,7 +378,7 @@ class OfferTests(StoreFixture, unittest.TestCase):
             for table in tables:
                 self.assertEqual([tuple(row) for row in db.execute("SELECT " + ",".join(columns[table]) + " FROM " + table)], before[table], table)
             self.assertEqual(db.execute("SELECT provider FROM payment_intents").fetchone()[0], "alipay")
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 6)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 7)
             self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
             self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
         self.assertEqual(migrated.progress({"orderId": order_id, "action": "read"}, 1)["paymentState"], "waiting")
