@@ -4,6 +4,8 @@
 
 ## 本次更新
 
+启用 ZPAY 托管收银台时，下单后可以用支付宝扫码，也可以点「打开支付宝收银台」。登录后从「我的订单」打开原单即可继续。已支付但进度未更新时，请先刷新原单，避免重复付款。服务器核实到账后通知客服。
+
 确认订单时，未登记邮箱的用户可以直接在「内容」与「付款」之间的「联系邮箱」一栏填写地址。下单成功后保存到本人账号。已登记邮箱的用户可在同一位置核对地址。若旧标签页仍显示空白行，请重新打开商品详情。
 
 16 款商品都增加了适用场景、服务范围、核对方法和售后说明。付款前可在确认页复核。未到账、重复收款、权益异常或交付有误时，在「我的订单」中打开原单并点「请求客服」。记录清理后可从「咨询客服」发起回访。
@@ -48,6 +50,7 @@ node website/website.test.cjs
 node --test website/admin.test.cjs website/booking.test.cjs website/store-payment.test.cjs
 node website/alipay.integration.cjs
 node website/zpay.integration.cjs
+node website/zpay.integration.cjs --hosted --legacy-owner
 node website/portal.integration.cjs
 node website/checkout.integration.cjs
 ```

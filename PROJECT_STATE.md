@@ -13,6 +13,8 @@
 
 确认页将输入框放在「联系邮箱」行。修改店铺脚本或样式后，用 `node website/version-assets.cjs` 更新入口引用，连同资源一起发布。入口页每次重新验证缓存。复核商品直达链接加载的脚本和样式版本，并以无邮箱模拟账号测试输入与下单。
 
+ZPAY 可配置 `FRAMEAI_ZPAY_CHECKOUT=hosted`。按[托管收银台发布步骤](booking/ZPAY.md)部署支付入口和返回路径，保持原回调、数据库、商户绑定及未决订单。验证网页付款码和按钮、失效码、回调核账和客服提醒。QR 和共享模块的版本号随入口脚本一并更新。
+
 ## Windows x64 命令行构建
 
 使用 Node 24、pnpm 10.12.3、Windows MSVC 与 Windows SDK。上游固定工具链见 `rust-toolchain.toml`，本次本地验证使用 Rust 1.100.1 MSVC。请先安装 Microsoft Edge WebView2 运行时。不要对生产账户执行测试。
@@ -28,6 +30,7 @@ python -m pip install -r booking/requirements-payments.txt
 node website/alipay.integration.cjs
 node website/zpay.integration.cjs
 node website/zpay.integration.cjs --legacy-owner
+node website/zpay.integration.cjs --hosted --legacy-owner
 node --test website/admin.test.cjs website/store-payment.test.cjs
 node website/portal.integration.cjs
 python -m unittest discover -s booking -p "test_*.py" -v

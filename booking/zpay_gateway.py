@@ -19,9 +19,12 @@ from alipay_gateway import _amount, _unique
 
 GATEWAY = "https://zpayz.cn/mapi.php"
 QUERY_GATEWAY = "https://zpayz.cn/api.php"
+HOSTED_GATEWAY = "https://zpayz.cn/submit.php"
 NOTIFY_URL = "https://ai.thelinkfx.com/api/zpay/notify"
+RETURN_URL = "https://ai.thelinkfx.com/api/zpay/return"
 MAX_BYTES = 65536
 TIMEOUT = 4.0
+MAX_QUERY_TIMEOUT = 16.0
 BOUNDARY = "FrameAIZpayMultipartBoundary4f9d371b8a62"
 _ORDER = re.compile(r"[1-9][0-9]{31}\Z")
 _TRADE = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
@@ -83,7 +86,9 @@ class ZpayGateway:
     mode = "zpay"
     gateway = GATEWAY
 
-    def __init__(self, config, *, transport=None):
+    def __init__(self, config, *, transport=None, hosted=False):
+        if type(hosted) is not bool:
+            raise ValueError("Invalid hosted payment mode")
         allowed = {"environment", "enable_production", "pid", "key"}
         if not isinstance(config, dict) or not allowed <= set(config) or set(config) - allowed - {"cid"}:
             raise ValueError("Invalid server ZPAY configuration")
@@ -98,10 +103,11 @@ class ZpayGateway:
         self.app_id = self.seller_id = self.pid = config["pid"]
         self._key = config["key"]
         self._cid = config.get("cid")
+        self.hosted = hosted
         self._transport = transport if transport is not None else _https_transport
 
     @classmethod
-    def from_file(cls, path, *, transport=None):
+    def from_file(cls, path, *, transport=None, hosted=False):
         path = Path(path)
         try:
             if path.is_symlink() or not path.is_file() or path.stat().st_size > MAX_BYTES:
@@ -115,7 +121,7 @@ class ZpayGateway:
             config = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique)
         except (OSError, UnicodeError, json.JSONDecodeError, RecursionError):
             raise ValueError("Cannot read server payment configuration") from None
-        return cls(config, transport=transport)
+        return cls(config, transport=transport, hosted=hosted)
 
     def _sign(self, fields):
         canonical = "&".join(f"{key}={fields[key]}" for key in sorted(fields)
@@ -127,9 +133,9 @@ class ZpayGateway:
         if not isinstance(order, str) or not _ORDER.fullmatch(order):
             raise ValueError("Invalid merchant order number")
 
-    def _request(self, url, body, *, unwrap_query=False):
+    def _request(self, url, body, *, unwrap_query=False, timeout=TIMEOUT, codes=(1,)):
         try:
-            raw = self._transport(url, body, timeout=TIMEOUT, max_bytes=MAX_BYTES)
+            raw = self._transport(url, body, timeout=timeout, max_bytes=MAX_BYTES)
         except Exception:
             # An injected/network transport exception may contain the secret query.
             raise ValueError("ZPAY transport failed") from None
@@ -141,7 +147,7 @@ class ZpayGateway:
                 result = json.loads(result, object_pairs_hook=_unique)
         except (UnicodeError, ValueError, RecursionError):
             raise ValueError("Invalid payment gateway response") from None
-        if not isinstance(result, dict) or not self._flag(result.get("code"), (1,)):
+        if not isinstance(result, dict) or not self._flag(result.get("code"), codes):
             raise ValueError("ZPAY request failed")
         if "pid" in result:
             self._merchant(result["pid"])
@@ -156,6 +162,22 @@ class ZpayGateway:
             pid = str(pid)
         if not isinstance(pid, str) or pid != self.pid:
             raise ValueError("Payment merchant mismatch")
+
+    def hosted_url(self, out_trade_no, amount_fen, subject):
+        """Build the fixed hosted GET checkout URL without contacting ZPAY."""
+        self._order(out_trade_no)
+        if type(amount_fen) is not int or not 1 <= amount_fen <= 10000000000:
+            raise ValueError("Invalid payment amount")
+        if (not isinstance(subject, str) or not 1 <= len(subject) <= 100
+                or any(ord(c) < 32 or ord(c) == 127 or c in "&=" for c in subject)):
+            raise ValueError("Invalid payment subject")
+        fields = {"pid": self.pid, "type": "alipay", "out_trade_no": out_trade_no,
+                  "notify_url": NOTIFY_URL, "return_url": RETURN_URL, "name": subject,
+                  "money": f"{amount_fen // 100}.{amount_fen % 100:02d}", "sign_type": "MD5"}
+        if self._cid is not None:
+            fields["cid"] = self._cid
+        fields["sign"] = self._sign(fields)
+        return HOSTED_GATEWAY + "?" + urlencode(fields)
 
     def precreate(self, out_trade_no, amount_fen, subject, client_ip):
         self._order(out_trade_no)
@@ -203,10 +225,13 @@ class ZpayGateway:
         return {"out_trade_no": result["out_trade_no"], "trade_no": trade_no,
                 "amount_fen": _amount(result.get("money"))}
 
-    def query(self, out_trade_no):
+    def query(self, out_trade_no, *, timeout=TIMEOUT):
         self._order(out_trade_no)
+        if (type(timeout) not in (int, float) or not 0 < timeout <= MAX_QUERY_TIMEOUT):
+            raise ValueError("Invalid payment query timeout")
         result = self._request(QUERY_GATEWAY + "?" + urlencode({"act": "order", "pid": self.pid,
-                               "key": self._key, "out_trade_no": out_trade_no}), None, unwrap_query=True)
+                               "key": self._key, "out_trade_no": out_trade_no}), None,
+                               unwrap_query=True, timeout=timeout)
         if result.get("out_trade_no") != out_trade_no:
             raise ValueError("Payment order mismatch")
         self._merchant(result.get("pid"))
@@ -216,6 +241,17 @@ class ZpayGateway:
         if not self._flag(status, (0, 1)):
             raise ValueError("Invalid payment status")
         return self._settled(result) if status in (1, "1") else None
+
+    def query_not_found(self, out_trade_no):
+        """Confirm only the exact observed absent-order response over bounded TLS."""
+        self._order(out_trade_no)
+        result = self._request(QUERY_GATEWAY + "?" + urlencode({"act": "order", "pid": self.pid,
+                               "key": self._key, "out_trade_no": out_trade_no}), None,
+                               unwrap_query=True, timeout=MAX_QUERY_TIMEOUT, codes=(0,))
+        if (set(result) != {"code", "msg"} or type(result["code"]) is not int
+                or result["code"] != 0 or result["msg"] != "订单编号不存在"):
+            raise ValueError("Ambiguous ZPAY absent-order response")
+        return True
 
     def parse_notify(self, raw):
         if not isinstance(raw, bytes) or not raw or len(raw) > MAX_BYTES:

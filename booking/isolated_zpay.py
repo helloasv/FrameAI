@@ -21,11 +21,13 @@ def isolate(event, _args):
 sys.addaudithook(isolate)
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import booking
-from zpay_gateway import ZpayGateway, BOUNDARY, NOTIFY_URL, GATEWAY, QUERY_GATEWAY
+from zpay_gateway import (ZpayGateway, BOUNDARY, NOTIFY_URL, RETURN_URL, GATEWAY,
+                          HOSTED_GATEWAY, QUERY_GATEWAY)
 
 pid = "9999900001"
 key = secrets.token_hex(24)
 transactions = {}
+hosted = "--hosted" in sys.argv
 
 
 def sign(fields):
@@ -36,6 +38,7 @@ def sign(fields):
 
 def fake_transport(url, body, *, timeout, max_bytes):
     if body is not None:
+        assert not hosted, "Hosted checkout must not issue a mapi payment request"
         assert url == GATEWAY
         fields = {}
         for part in body.split(("--" + BOUNDARY).encode())[1:-1]:
@@ -70,7 +73,29 @@ def simulate(store, req):
             changed = db.execute("UPDATE portal_users SET email='' WHERE role='admin' AND username='offline_owner'")
             assert changed.rowcount == 1
             return {"ok": True}
-        no = db.execute("SELECT out_trade_no FROM payment_intents WHERE order_id=?", (req["id"],)).fetchone()[0]
+        row = db.execute("""SELECT i.out_trade_no,p.payment_url,i.amount_fen,o.service
+            FROM payment_intents i JOIN order_progress p USING(order_id)
+            JOIN orders o USING(order_id) WHERE i.order_id=?""", (req["id"],)).fetchone()
+        no = row["out_trade_no"]
+        if req["op"] == "hosted":
+            assert hosted
+            parts = urllib.parse.urlsplit(req["location"])
+            assert parts.scheme == "https" and parts.netloc == "zpayz.cn" and parts.path == "/submit.php"
+            assert not parts.fragment and req["location"].startswith(HOSTED_GATEWAY + "?")
+            pairs = urllib.parse.parse_qsl(parts.query, strict_parsing=True)
+            fields = dict(pairs)
+            assert len(pairs) == len(fields)
+            expected = dict(pid=pid, cid="1234", type="alipay", out_trade_no=no,
+                            name="FrameAI " + row["service"], notify_url=NOTIFY_URL,
+                            return_url=RETURN_URL, sign_type="MD5",
+                            money=f"{row['amount_fen'] // 100}.{row['amount_fen'] % 100:02d}")
+            expected["sign"] = sign(expected)
+            assert fields == expected and key not in req["location"]
+            # Model the provider accepting the inspected hosted GET; no request is made.
+            if no not in transactions:
+                transactions[no] = dict(trade_no=secrets.token_hex(12), out_trade_no=no,
+                                        money=fields["money"], pid=pid, type="alipay", status=0)
+            return dict(ok=True)
         txn = transactions[no]
         if req["op"] == "decode":
             # Optional existing local decoder; no downloads, image files or network.
@@ -87,7 +112,7 @@ def simulate(store, req):
                 draw.rectangle((x * scale, y * scale, (x + 1) * scale - 1, (y + 1) * scale - 1), fill=0)
             result = zxingcpp.read_barcode(image)
             assert result is not None, "Rendered payment QR could not be decoded"
-            return dict(data=result.text, expected="https://zpayz.cn/pay/alipay/fixture_" + no + "/")
+            return dict(data=result.text, expected=row["payment_url"])
         if req["op"] == "counts":
             return dict(orders=len(transactions), amount=txn["money"], events=dict(db.execute(
                 "SELECT action,count(*) FROM portal_audit WHERE order_id=? GROUP BY action", (req["id"],))))
@@ -111,7 +136,7 @@ def simulate(store, req):
 
 with tempfile.TemporaryDirectory(prefix="frameai-zpay-offline-") as tmp:
     gateway = ZpayGateway(dict(environment="production", enable_production=True, pid=pid, key=key, cid="1234"),
-                          transport=fake_transport)
+                          transport=fake_transport, hosted=hosted)
     store = booking.Store(Path(tmp, "db", "orders.sqlite3"), gateway)
     store.set_price("chatgpt-plus", 150)
     with booking.BookingServer(store, 0) as server:

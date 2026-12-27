@@ -1,4 +1,4 @@
-import { titles, symbol, validStatus, stages, deliveryGuide } from "./app.js";
+import { titles, symbol, validStatus, stages, deliveryGuide } from "./app.js?v=9c2e879d9a82";
 
 // Keep the desktop catalog stable. The website also offers personal onboarding.
 const webTitles = new Map([...titles, ["registration-help", "新账号注册指导"]]);
@@ -517,7 +517,9 @@ function fulfillmentPanel(data) {
 function renderProgress(data, auto) {
   const { stage, service, price, paymentUrl, supportRequested } = data;
   const automatic = autoMode(data.paymentMode);
+  const hosted = typeof paymentUrl === "string" && paymentUrl.startsWith("https://ai.thelinkfx.com/api/zpay/pay/");
   const pay =
+    validStatus(data, data.orderId) && (!hosted || !legacyEmail) &&
     paymentUrl &&
     stage === "awaiting_payment" &&
     (!automatic || data.paymentState === "waiting");
@@ -535,6 +537,8 @@ function renderProgress(data, auto) {
         ? ["请付款", "付款后自动核对，无需上报。"]
         : ["待人工查账", "暂时无法确认付款状态，请联系客服，避免重复支付。"];
   }
+  if (data.statusReadFailed && data.paymentState !== "review")
+    [label, description] = ["暂时无法读取付款状态", "付款入口已暂时隐藏，请稍后刷新重试，避免重复支付。"];
   if (stage === "paid") {
     [label, description] = data.fulfillment?.claimState === "ready"
       ? ["已付款 · 待提交办理", "点下方按钮提交本单，无需另行兑换。"]
@@ -553,8 +557,8 @@ function renderProgress(data, auto) {
       <div class="line">${artwork(service, true)}<strong>${webTitles.get(service)}</strong><b>${money(price)}</b></div>
       <div role="status"><h1>${label}</h1><p>${description}</p></div>
       ${progress < 0 ? "" : `<ol class="progress" aria-label="办理进度">${["下单", "付款", "核对", "收款", "办理", "完成"].map((name, i) => `<li class="${i <= progress ? "on" : ""}" ${i === progress ? 'aria-current="step"' : ""}>${name}</li>`).join("")}</ol>`}
-      ${pay ? `<section class="pay"><div id="qr"></div><div><b>${data.paymentMode === "zpay" ? "ZPAY 支付宝" : "支付宝"} · ${money(price)}</b>
-        ${act("pay", "进入支付宝付款 ↗", "btn")}${automatic ? "" : act("reported", "我已付款，申请核对", "outline")}</div></section>` : ""}
+      ${pay ? `<section class="pay"><div id="qr"></div><div><b>${hosted ? "支付宝扫码付款" : data.paymentMode === "zpay" ? "ZPAY 支付宝" : "支付宝"} · ${money(price)}</b>
+        ${act("pay", hosted ? "打开支付宝收银台" : "进入支付宝付款 ↗", "btn")}${automatic ? "" : act("reported", "我已付款，申请核对", "outline")}</div></section>` : ""}
       ${fulfillmentPanel(data)}
       <div class="serial">${data.orderId} ${copy(data.orderId, "复制单号")}</div>
       <div class="minor">${act("refresh", "刷新进度")}<small>自动更新</small></div>
@@ -566,7 +570,7 @@ function renderProgress(data, auto) {
   );
   if (pay) {
     const node = document.getElementById("qr");
-    import("./order-qr.js")
+    import("./order-qr.js?v=eba7f96aa48b")
       .then(({ renderPaymentQR }) => {
         if (node.isConnected && last === data)
           renderPaymentQR(node, paymentUrl, data.paymentMode);
@@ -692,7 +696,7 @@ function restore() {
 }
 function failed(e) {
   if (page === "status" && autoMode(last?.paymentMode)) {
-    const data = { ...last, paymentUrl: null, paymentState: "review" };
+    const data = { ...last, paymentUrl: null, statusReadFailed: true };
     last = data;
     renderProgress(data, true);
   }
@@ -888,6 +892,8 @@ async function click(node) {
     if (autoMode(last.paymentMode)) await progress("read", true);
     if (
       !last?.paymentUrl ||
+      !validStatus(last, orderId) ||
+      (legacyEmail && last.paymentUrl.startsWith("https://ai.thelinkfx.com/api/zpay/pay/")) ||
       last.stage !== "awaiting_payment" ||
       (autoMode(last.paymentMode) && last.paymentState !== "waiting")
     )

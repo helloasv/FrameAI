@@ -8,7 +8,8 @@ import unittest
 from unittest import mock
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
-from zpay_gateway import ZpayGateway, BOUNDARY, GATEWAY, MAX_BYTES, NOTIFY_URL, TIMEOUT, _https_transport
+from zpay_gateway import (ZpayGateway, BOUNDARY, GATEWAY, HOSTED_GATEWAY, MAX_BYTES,
+                          MAX_QUERY_TIMEOUT, NOTIFY_URL, RETURN_URL, TIMEOUT, _https_transport)
 
 ORDER = "12345678901234567890123456789012"
 CONFIG = {"environment": "production", "enable_production": True,
@@ -57,6 +58,106 @@ class ZpayGatewayTests(unittest.TestCase):
         fields.update(changes)
         fields["sign"] = signature(fields)
         return urlencode(fields).encode()
+
+    def test_hosted_url_fixed_origin_signature_and_no_network(self):
+        for config in (CONFIG, dict(CONFIG, cid="00123")):
+            gateway = ZpayGateway(config, transport=self.transport, hosted=True)
+            self.assertIs(gateway.hosted, True)
+            self.assertEqual(gateway.gateway, GATEWAY)
+            self.assertEqual(gateway.app_id, CONFIG["pid"])
+            self.assertEqual(gateway.seller_id, CONFIG["pid"])
+            url = gateway.hosted_url(ORDER, 1234, "合成商品 + % # ?")
+            self.assertTrue(url.startswith(HOSTED_GATEWAY + "?"))
+            parts = urlsplit(url)
+            self.assertFalse(parts.fragment)
+            fields = dict(parse_qsl(parts.query, strict_parsing=True))
+            expected = {"pid": CONFIG["pid"], "type": "alipay", "out_trade_no": ORDER,
+                        "notify_url": NOTIFY_URL, "return_url": RETURN_URL,
+                        "name": "合成商品 + % # ?", "money": "12.34", "sign_type": "MD5"}
+            if "cid" in config:
+                expected["cid"] = config["cid"]
+            expected["sign"] = signature(expected)
+            self.assertEqual(fields, expected)
+            self.assertNotIn(CONFIG["key"], url)
+            for amount, formatted in ((1, "0.01"), (10000000000, "100000000.00")):
+                self.assertEqual(dict(parse_qsl(urlsplit(gateway.hosted_url(ORDER, amount, "fixture")).query))["money"], formatted)
+        self.assertFalse(self.calls)
+        self.assertIs(self.gateway.hosted, False)
+
+    def test_hosted_invalid_inputs_never_connect(self):
+        for order in ("0" + ORDER[1:], ORDER[:-1], None, True):
+            with self.subTest(order=order), self.assertRaises(ValueError):
+                self.gateway.hosted_url(order, 1234, "fixture")
+        for amount in (True, 0, -1, "1234", 12.34, 10000000001):
+            with self.subTest(amount=amount), self.assertRaises(ValueError):
+                self.gateway.hosted_url(ORDER, amount, "fixture")
+        for subject in ("", "x" * 101, None, "x\r\ny", "x\x00y", "x\x7fy", "x&money=1", "x=y"):
+            with self.subTest(subject=subject), self.assertRaises(ValueError):
+                self.gateway.hosted_url(ORDER, 1234, subject)
+        for hosted in (1, None, "true"):
+            with self.assertRaises(ValueError):
+                ZpayGateway(CONFIG, hosted=hosted)
+        with self.assertRaises(ValueError):
+            ZpayGateway(dict(CONFIG, hosted=True))
+        self.assertFalse(self.calls)
+
+    def test_query_timeout_override_is_bounded_and_notify_keeps_default(self):
+        calls = []
+        def transport(url, body, *, timeout, max_bytes):
+            calls.append(timeout)
+            return json.dumps(self.paid).encode()
+        self.gateway._transport = transport
+        self.gateway.query(ORDER, timeout=16)
+        self.gateway.query(ORDER)
+        self.gateway.parse_notify(self.notify())
+        self.assertEqual(calls, [MAX_QUERY_TIMEOUT, TIMEOUT, TIMEOUT])
+        for timeout in (True, None, "16", 0, -1, 16.01, float("inf"), float("nan"), 10 ** 1000):
+            with self.subTest(timeout=timeout), self.assertRaises(ValueError):
+                self.gateway.query(ORDER, timeout=timeout)
+        self.assertEqual(len(calls), 3)
+
+    def test_query_not_found_only_exact_response_with_one_optional_wrapper(self):
+        absent = {"code": 0, "msg": "订单编号不存在"}
+        calls = []
+        def transport(url, body, *, timeout, max_bytes):
+            calls.append(timeout)
+            self.assertIsNone(body)
+            self.assertEqual(dict(parse_qsl(urlsplit(url).query)),
+                             {"act": "order", "pid": CONFIG["pid"], "key": CONFIG["key"], "out_trade_no": ORDER})
+            self.assertEqual(max_bytes, MAX_BYTES)
+            return raw
+        self.gateway._transport = transport
+        for raw in (json.dumps(absent).encode(), json.dumps(json.dumps(absent)).encode()):
+            self.assertIs(self.gateway.query_not_found(ORDER), True)
+        self.assertEqual(calls, [MAX_QUERY_TIMEOUT, MAX_QUERY_TIMEOUT])
+        invalid = [dict(absent, code=value) for value in ("0", False, 0.0, 1, None)]
+        invalid += [dict(absent, msg=value) for value in ("订单不存在", "订单编号不存在 ", None, [])]
+        invalid += [dict(absent, **{key: value}) for key, value in
+                    (("status", 0), ("pid", CONFIG["pid"]), ("out_trade_no", ORDER),
+                     ("trade_no", "synthetic"), ("money", "12.34"), ("type", "alipay"), ("refund_fee", "0"))]
+        invalid += [{"code": 0}, self.paid, [], None, json.dumps(json.dumps(absent))]
+        for response in invalid:
+            for raw in (json.dumps(response).encode(), json.dumps(json.dumps(response)).encode()):
+                with self.subTest(response=response), self.assertRaises(ValueError):
+                    self.gateway.query_not_found(ORDER)
+        for response in ('{"code":0,"code":0,"msg":"fixture"}',
+                         '{"code":0,"msg":"fixture","msg":"fixture"}'):
+            for raw in (response.encode(), json.dumps(response).encode()):
+                with self.assertRaises(ValueError):
+                    self.gateway.query_not_found(ORDER)
+        for raw in (b'not json', b'x' * (MAX_BYTES + 1)):
+            with self.assertRaises(ValueError):
+                self.gateway.query_not_found(ORDER)
+        before = len(calls)
+        with self.assertRaises(ValueError):
+            self.gateway.query_not_found("invalid")
+        self.assertEqual(len(calls), before)
+        def broken(*args, **kwargs):
+            raise TimeoutError("SECRET=" + CONFIG["key"])
+        self.gateway._transport = broken
+        with self.assertRaisesRegex(ValueError, "ZPAY transport failed") as error:
+            self.gateway.query_not_found(ORDER)
+        self.assertNotIn(CONFIG["key"], str(error.exception))
 
     def test_precreate_multipart_and_both_allowlisted_links(self):
         for field, url in (("qrcode", "https://qr.alipay.com/synthetic_QR123"),
@@ -226,6 +327,7 @@ class ZpayGatewayTests(unittest.TestCase):
             path.write_bytes(raw)
             os.chmod(path, 0o600)
             self.assertEqual(ZpayGateway.from_file(path, transport=self.transport).mode, "zpay")
+            self.assertIs(ZpayGateway.from_file(path, transport=self.transport, hosted=True).hosted, True)
             self.assertEqual(path.read_bytes(), raw)
             path.write_text('{"pid":"a","pid":"b"}')
             with self.assertRaises(ValueError):

@@ -37,6 +37,8 @@ PURPOSES = ("open", "upgrade", "renew")
 PAYMENT_RETRY_SECONDS = 60
 PAYMENT_LIFETIME_SECONDS = 900
 PAYMENT_RECONCILE_SECONDS = 86400
+HOSTED_OPEN_SECONDS = 7200
+HOSTED_PREFIX = ORIGIN + "/api/zpay/pay/"
 MAX_NOTIFY_BODY = 32768
 MAX_BODY = 1024
 MAX_PRICING_BODY = 8192
@@ -191,6 +193,7 @@ class Store:
             raise ValueError("unsupported gateway")
         self.gateway = gateway
         self.checkout_mode = gateway.mode if gateway is not None else "manual"
+        self.hosted = self.checkout_mode == "zpay" and getattr(gateway, "hosted", False) is True
         self.gateway_binding = token_digest(json.dumps([gateway.gateway, gateway.app_id, gateway.seller_id], separators=(",", ":"))) if gateway is not None else None
         self.consult_activity = {}
         self.path = Path(path).absolute()
@@ -628,7 +631,7 @@ class Store:
                     except ValueError:
                         raise PortalError(503, "temporarily_unavailable") from None
                 self._new_intent(db, order_id, price)
-        if self.gateway is not None and owner is not None and price is not None:
+        if self.gateway is not None and owner is not None and price is not None and not self.hosted:
             self._precreate(order_id, client_ip)
         return {"orderId": order_id, "price": price, "status": "pending"}, True
 
@@ -640,6 +643,79 @@ class Store:
                     trade_no,created_at,expires_at,next_query_at,provider) VALUES (?,?,?,?,'creating',NULL,?,?,?,?)""",
                    (order_id, number, self.gateway_binding, price * 100, now,
                     now + PAYMENT_LIFETIME_SECONDS, now + PAYMENT_RETRY_SECONDS, self.checkout_mode))
+        if self.hosted:
+            self._open_hosted(db, order_id, now)
+
+    @staticmethod
+    def _open_hosted(db, order_id, now):
+        # Until first use there's no upstream order to query. Never store a
+        # merchant signature in the database, the storefront API or the QR.
+        url = HOSTED_PREFIX + secrets.token_hex(24)
+        db.execute("UPDATE order_progress SET stage='awaiting_payment',payment_url=? WHERE order_id=?",
+                   (url, order_id))
+        db.execute("""UPDATE payment_intents SET state='waiting',expires_at=?,
+                      next_query_at=created_at+? WHERE order_id=?""",
+                   (now + HOSTED_OPEN_SECONDS, PAYMENT_RECONCILE_SECONDS, order_id))
+
+    def restore_unissued(self, order_id):
+        """Operator-only recovery of an orphaned mapi intent, never a new trade.
+
+        No HTTP route. Require two independent facts: no link was ever delivered
+        and an authenticated provider lookup explicitly found no such order.
+        """
+        if not self.hosted:
+            raise ValueError("hosted checkout disabled")
+
+        def unissued(db):
+            now = int(time.time())
+            row = db.execute("""SELECT i.out_trade_no, i.amount_fen FROM payment_intents i
+                JOIN orders o USING(order_id) JOIN order_progress p USING(order_id)
+                JOIN portal_order_owners x USING(order_id)
+                WHERE i.order_id=? AND i.provider='zpay' AND i.gateway_binding=?
+                AND i.state='review' AND i.trade_no IS NULL AND i.amount_fen=o.price*100
+                AND p.stage='pending' AND p.payment_url IS NULL AND i.created_at BETWEEN ? AND ?""",
+                (order_id, self.gateway_binding, now - PAYMENT_RECONCILE_SECONDS + HOSTED_OPEN_SECONDS
+                 + PAYMENT_LIFETIME_SECONDS, now - PAYMENT_RETRY_SECONDS)).fetchone()
+            if not row:
+                raise ValueError("ineligible payment")
+            return tuple(row)
+
+        with self.connection() as db:
+            original = unissued(db)
+        if self.gateway.query_not_found(original[0]) is not True:
+            raise ValueError("payment not confirmed absent")
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if original != unissued(db):
+                raise ValueError("payment changed")
+            now = int(time.time())
+            self._open_hosted(db, order_id, now)
+            db.execute("UPDATE orders SET updated_at=? WHERE order_id=?", (now, order_id))
+            self.audit(db, "operator", "restore_unissued", order_id)
+
+    def hosted_destination(self, token):
+        if not self.hosted or not re.fullmatch("[0-9a-f]{48}", token):
+            raise OrderNotFound()
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            now = int(time.time())
+            row = db.execute("""SELECT i.order_id, i.out_trade_no, i.amount_fen, o.service
+                FROM order_progress p JOIN payment_intents i USING(order_id) JOIN orders o USING(order_id)
+                WHERE p.payment_url=? AND p.stage='awaiting_payment' AND i.provider='zpay'
+                AND i.state='waiting' AND i.gateway_binding=? AND i.trade_no IS NULL
+                AND i.amount_fen=o.price*100 AND i.expires_at>?""",
+                (HOSTED_PREFIX + token, self.gateway_binding, now)).fetchone()
+            if row is None:
+                raise OrderNotFound()
+            # Repeat scans always use the same merchant number and amount.
+            destination = self.gateway.hosted_url(row["out_trade_no"], row["amount_fen"],
+                                                   "FrameAI " + row["service"])
+            if not destination.startswith("https://zpayz.cn/submit.php?") or "\r" in destination or "\n" in destination:
+                raise ValueError("invalid cashier destination")
+            db.execute("""UPDATE payment_intents SET expires_at=min(expires_at,?),
+                          next_query_at=min(next_query_at,?) WHERE order_id=?""",
+                       (now + PAYMENT_LIFETIME_SECONDS, now + PAYMENT_RETRY_SECONDS, row["order_id"]))
+        return destination
 
     def _payment_fields(self, db, order_id, *, staff=False):
         row = db.execute("SELECT state,gateway_binding,expires_at,provider,out_trade_no FROM payment_intents WHERE order_id=?", (order_id,)).fetchone()
@@ -803,7 +879,7 @@ class Store:
         count = 0
         for row in rows:
             try:
-                result = self.gateway.query(row[0])
+                result = self.gateway.query(row[0], timeout=16) if self.hosted else self.gateway.query(row[0])
                 if result is not None:
                     if result.get("out_trade_no") != row[0]:
                         raise ValueError("query order mismatch")
@@ -1180,7 +1256,26 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def redirect_cashier(self, url):
+        self.send_response(303)
+        self.send_header("Location", url)
+        self.send_header("Cache-Control", "private, no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
     def do_GET(self):
+        if self.path.partition("?")[0] == "/api/zpay/return":
+            # Browser returns carry no authority to mark payment or choose a URL.
+            return self.redirect_cashier(ORIGIN + "/?orders=1")
+        if self.path.startswith("/api/zpay/pay/"):
+            try:
+                destination = self.server.store.hosted_destination(self.path[len("/api/zpay/pay/"):])
+            except OrderNotFound:
+                return self.redirect_cashier(ORIGIN + "/?orders=1")
+            except (ValueError, sqlite3.Error):
+                return self.send_json(503, {"error": "temporarily_unavailable"})
+            return self.redirect_cashier(destination)
         if self.path.partition("?")[0] == "/api/zpay/notify":
             return self.payment_notify("zpay")
         if self.path == "/api/catalog":
@@ -1508,7 +1603,10 @@ def main(argv=None):
         if os.environ.get("FRAMEAI_ALIPAY_CONFIG"):
             raise ValueError("configure only one payment gateway")
         from zpay_gateway import ZpayGateway
-        gateway = ZpayGateway.from_file(os.environ["FRAMEAI_ZPAY_CONFIG"])
+        method = os.environ.get("FRAMEAI_ZPAY_CHECKOUT", "mapi")
+        if method not in ("hosted", "mapi"):
+            raise ValueError("invalid checkout method")
+        gateway = ZpayGateway.from_file(os.environ["FRAMEAI_ZPAY_CONFIG"], hosted=method == "hosted")
     elif args.command == "serve" and os.environ.get("FRAMEAI_ALIPAY_CONFIG"):
         from alipay_gateway import AlipayGateway, GATEWAYS
         gateway = AlipayGateway.from_file(os.environ["FRAMEAI_ALIPAY_CONFIG"])

@@ -1,4 +1,5 @@
 // Simulated ZPAY merchant, real loopback order server, isolated buyer/staff DOM.
+// Add --hosted for inspected cashier redirects; --legacy-owner also remains supported.
 // Optional QR decode: set FRAMEAI_QR_DECODE=1 with installed Pillow + zxingcpp,
 // or FRAMEAI_QR_READER to an existing local zxingcpp installation. In-memory only.
 const assert = require("node:assert/strict");
@@ -16,6 +17,7 @@ const transport = (url,options) => {
   assert.equal(target.protocol,"http:");
   return nativeFetch(url,options);
 };
+const hosted = process.argv.includes("--hosted");
 const decodeQR=Boolean(process.env.FRAMEAI_QR_READER || process.env.FRAMEAI_QR_DECODE === "1");
 const html = name => readFileSync(join(__dirname,name),"utf8");
 async function until(predicate, label) {
@@ -27,7 +29,7 @@ async function until(predicate, label) {
 }
 
 async function scenario() {
-  const child=spawn(process.env.PYTHON||"python",["-I","-u",join(__dirname,"../booking/isolated_zpay.py")],{stdio:["pipe","pipe","inherit"]});
+  const child=spawn(process.env.PYTHON||"python",["-I","-u",join(__dirname,"../booking/isolated_zpay.py"),...(hosted?["--hosted"]:[])],{stdio:["pipe","pipe","inherit"]});
   const exit = new Promise((resolve,reject)=>{child.once("exit",resolve);child.once("error",reject);});
   const timer=setTimeout(()=>child.kill(),60000);
   const lines=createInterface({input:child.stdout})[Symbol.asyncIterator]();
@@ -68,6 +70,39 @@ async function scenario() {
       const r=await transport(base+"/api/zpay/notify?"+query,{redirect:"error"});
       assert.equal(r.status,ok?200:400);
       assert.equal(await r.text(),ok?"success":"fail");
+    }
+    async function visitCashier(status) {
+      if (!hosted) return;
+      assert.match(status.paymentUrl,/^https:\/\/ai\.thelinkfx\.com\/api\/zpay\/pay\/[0-9a-f]{48}$/);
+      assert.ok(!status.paymentUrl.includes("sign") && !status.paymentUrl.includes("key"));
+      const path = new URL(status.paymentUrl).pathname;
+      const response = await transport(base+path,{redirect:"manual"});
+      assert.equal(response.status,303);
+      assert.equal(response.redirected,false,"hosted redirect is never followed");
+      assert.match(response.headers.get("cache-control"),/(?:^|[, ])no-store(?:$|[, ])/);
+      assert.equal(response.headers.get("referrer-policy"),"no-referrer");
+      const location = response.headers.get("location");
+      const target = new URL(location);
+      assert.equal(target.origin,"https://zpayz.cn");
+      assert.equal(target.pathname,"/submit.php");
+      assert.equal(target.hash,"");
+      const fields = Object.fromEntries(target.searchParams);
+      assert.equal(target.searchParams.size,Object.keys(fields).length);
+      assert.deepEqual(Object.keys(fields).sort(),["cid","money","name","notify_url","out_trade_no","pid","return_url","sign","sign_type","type"]);
+      assert.equal(fields.pid,"9999900001");
+      assert.equal(fields.cid,"1234");
+      assert.equal(fields.type,"alipay");
+      assert.equal(fields.money,status.price.toFixed(2));
+      assert.equal(fields.notify_url,"https://ai.thelinkfx.com/api/zpay/notify");
+      assert.equal(fields.return_url,"https://ai.thelinkfx.com/api/zpay/return");
+      assert.equal(fields.sign_type,"MD5");
+      assert.match(fields.sign,/^[0-9a-f]{32}$/);
+      assert.match(fields.out_trade_no,/^[1-9][0-9]{31}$/);
+      assert.match(fields.name,/^FrameAI (chatgpt-plus|registration-help)$/);
+      assert.equal((await request({op:"hosted",id:status.orderId,location})).ok,true,"mock merchant verifies exact signed fields without navigation");
+      const repeat = await transport(base+path,{redirect:"manual"});
+      assert.equal(repeat.status,303);
+      assert.equal(repeat.headers.get("location"),location,"repeat scans retain merchant order and signature");
     }
     const legacyOwner = process.argv.includes("--legacy-owner");
     const owner=client(),staff=client(),buyer=legacyOwner ? owner : client();
@@ -143,12 +178,13 @@ async function scenario() {
     if (legacyOwner) assert.equal((await buyer.api("session")).user.email,"owner@example.invalid");
     assert.equal(list.length,1);
     const id=list[0].orderId;
+    await visitCashier(await buyer.api("status",{orderId:id,action:"read"}));
     if(decodeQR) {
       const svg=el("#qr svg");
       const modules=Array.from(svg.querySelector("path").getAttribute("d").matchAll(/M(\d+) (\d+)h1v1h-1z/g),m=>[Number(m[1]),Number(m[2])]);
       assert.ok(modules.length>0);
       const decoded=await request({op:"decode",id,size:Number(svg.getAttribute("viewBox").split(" ")[2]),modules});
-      assert.equal(decoded.data,decoded.expected,"actual rendered QR decodes to the synthetic gateway URL");
+      assert.equal(decoded.data,decoded.expected,"actual rendered QR decodes to the exact payment URL");
       assert.equal(decoded.data,(await buyer.api("status",{orderId:id,action:"read"})).paymentUrl);
     }
     const stage=async()=> (await buyer.api("status",{orderId:id,action:"read"})).stage;
@@ -212,6 +248,7 @@ async function scenario() {
     const stale=await buyer.api("purchase",{...sent[0],requestId:randomUUID(),expectedPrice:150,selection:{...sent[0].selection,region:"default"}},409);
     assert.equal(stale.error,"price_changed");
     const fallback=await buyer.api("purchase",{...sent[0],requestId:randomUUID()},201);
+    await visitCashier(await buyer.api("status",{orderId:fallback.orderId,action:"read"}));
     assert.equal((await request({op:"reconcile",id:fallback.orderId})).count,1);
     const recovered=await buyer.api("status",{orderId:fallback.orderId,action:"read"});
     assert.equal(recovered.fulfillment.claimState,"claimed");
@@ -224,6 +261,7 @@ async function scenario() {
     const coachingRead=()=>buyer.api("status",{orderId:coaching.orderId,action:"read"});
     assert.equal((await coachingRead()).price,10);
     assert.equal((await coachingRead()).fulfillment,undefined,"coaching has no membership code or claim gate");
+    await visitCashier(await coachingRead());
     const coachingPayment=await request({id:coaching.orderId,op:"event",case:"valid"});
     await Promise.all([callback(coachingPayment.query,true),callback(coachingPayment.query,true)]);
     assert.equal((await coachingRead()).stage,"paid");
@@ -234,7 +272,7 @@ async function scenario() {
     await callback(coachingPayment.query,true);
     assert.deepEqual(await request({op:"counts",id:coaching.orderId}),{orders:3,amount:"10.00",events:{payment_verified:1,confirmed:1,done:1}});
     assert.equal(await stage(),"done","coaching leaves the membership order unchanged");
-    console.log("Offline ZPAY passed: customer/admin/actual staff; fee & region; loopback-only; invalid notices cannot start work; one settlement and alert under replay; automatic handoff without customer CDK; staff completion; missed notification; unrelated registration-help ¥10 without claim. QR decode: "+(decodeQR?"in-memory ZXing matched synthetic URL":"skipped (enable FRAMEAI_QR_DECODE or FRAMEAI_QR_READER)"));
+    console.log("Offline ZPAY "+(hosted?"hosted":"mapi")+" passed: customer/admin/actual staff; fee & region; loopback-only; invalid notices cannot start work; one settlement and alert under replay; automatic handoff without customer CDK; staff completion; missed notification; unrelated registration-help ¥10 without claim. QR decode: "+(decodeQR?"in-memory ZXing matched exact payment URL":"skipped (enable FRAMEAI_QR_DECODE or FRAMEAI_QR_READER)"));
   } finally {
     workbench?.destroy();
     desk?.window.close();browser?.window.close();
