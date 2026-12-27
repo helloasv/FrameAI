@@ -655,15 +655,15 @@ test("a settled signup lesson routes staff to guidance without recharge or payme
 
 test("paid first sightings and transitions remind once without customer data", async (t) => {
   const f = await fixture(t, {
-    queue: [order({ stage: "paid", paymentMode: "alipay" })],
+    queue: [order({ stage: "paid", paymentMode: "alipay", paymentState: "paid" })],
   });
   assert.equal(f.get("#alerts").hidden, false);
   await f.click("#notifications");
   await f.poll();
   assert.equal(f.notifications.length, 0);
   f.state.queue = [
-    order({ stage: "paid", paymentMode: "alipay" }),
-    order({ orderId: "new-paid", stage: "paid", paymentMode: "alipay" }),
+    order({ stage: "paid", paymentMode: "alipay", paymentState: "paid" }),
+    order({ orderId: "new-paid", stage: "paid", paymentMode: "alipay", paymentState: "paid" }),
   ];
   await f.poll();
   assert.equal(f.notifications.length, 1);
@@ -672,7 +672,7 @@ test("paid first sightings and transitions remind once without customer data", a
   f.state.queue = [];
   await f.poll();
   f.state.queue = [
-    order({ orderId: "new-paid", stage: "paid", paymentMode: "alipay" }),
+    order({ orderId: "new-paid", stage: "paid", paymentMode: "alipay", paymentState: "paid" }),
   ];
   await f.poll();
   assert.equal(f.notifications.length, 1);
@@ -811,6 +811,7 @@ test("claimed paid orders alert again, gate fulfillment and copy only a safe tic
         price: 180,
         stage: "paid",
         paymentMode: "zpay",
+        paymentState: "paid",
         fulfillment: fulfillment(),
         secret: "SYNTHETIC-SECRET-CDK",
       }),
@@ -836,6 +837,7 @@ test("claimed paid orders alert again, gate fulfillment and copy only a safe tic
       price: 180,
       stage: "paid",
       paymentMode: "zpay",
+      paymentState: "paid",
       fulfillment: fulfillment({
         claimState: "claimed",
         claimedAt: Math.floor(Date.now() / 1000) - 3600,
@@ -1361,44 +1363,9 @@ test('collection queue counts review and reported, syncs selection and updates w
   assert.equal(f.get('#recharge-todo').getAttribute('aria-pressed'), 'true');
 });
 
-test("rehearsal uses the real surface with fake receipt, hold and no network writes", async t => {
-  const f = await fixture(t, { queue: [] });
-  assert.equal(f.get("#admin").dataset.view, "desk");
-  const before = f.calls.length;
-  await f.click("#ops-demo-toggle");
-  const doOp = name => f.click('[data-op="'+name+'"]');
-  assert.equal(f.get("#ops-ticket").dataset.state, "paid");
-  await doOp("confirmed");
-  assert.ok(f.get('[data-op="prepare"]').disabled);
-  await f.click("#ops-verified");
-  await doOp("prepare");
-  assert.ok(f.get("#ops-receipt"));
-  assert.ok(f.get('[data-op="submitted"]').disabled);
-  f.input("#ops-receipt","not a receipt");
-  assert.ok(f.get('[data-op="submitted"]').disabled);
-  f.input("#ops-receipt","DEMO001");
-  await doOp("submitted");
-  f.get("#ops-reason").value = "balance";
-  await doOp("hold");
-  assert.equal(f.get('[data-op="done"]'),null);
-  assert.match(f.get("#ops-ticket").textContent,/渠道余额不足/);
-  f.input("#ops-receipt","OTHER001");
-  assert.ok(f.get('[data-op="submitted"]').disabled);
-  f.input("#ops-receipt","DEMO001");
-  await doOp("submitted");
-  await doOp("done");
-  assert.match(f.get("#ops-ticket").textContent,/演练完成/);
-  assert.equal(f.calls.length,before);
-  f.state.queue = [order({email:"hidden@example.invalid",fulfillment:fulfillment()})];
-  await f.poll();
-  assert.doesNotMatch(f.get("#ops-desk").textContent,/hidden@example/);
-  await f.click("#ops-demo-toggle");
-  assert.match(f.get("#ops-ticket").textContent,/等待客户付款/);
-  assert.equal(f.get("[data-op]"),null);
-});
-
 const operatorJob = (extra = {}) => order({
   stage:"processing",operator:"test_staff",workState:"claimed",
+  paymentMode:"zpay",paymentState:"paid",
   fulfillment:fulfillment({claimState:"claimed",claimedAt:1800000000}),
   execution:{state:"started",revision:1,receipt:"",channel:"manual"},...extra
 });
@@ -1462,4 +1429,224 @@ test("admin takeover includes current revision and expected operator, no new ext
   assert.equal(f.get("#admin").dataset.view,"pricing");
   await f.click(".pricing-heading button");
   assert.equal(f.get("#admin").dataset.view,"settings");
+});
+
+
+const paidDeskJob = (extra = {}) => operatorJob({ stage: "paid", operator: null, execution: undefined, ...extra });
+const excludedDeskJobs = () => [
+  paidDeskJob({ orderId: "review-case", paymentState: "review", stage: "awaiting_payment" }),
+  paidDeskJob({ orderId: "waiting-case", paymentState: "waiting", stage: "awaiting_payment" }),
+  paidDeskJob({ orderId: "reported-case", stage: "reported", paymentState: "waiting" }),
+  paidDeskJob({ orderId: "expired-case", paymentState: "expired", stage: "awaiting_payment" }),
+  paidDeskJob({ orderId: "manual-case", paymentMode: "manual", paymentState: undefined }),
+  paidDeskJob({ orderId: "no-intent-case", paymentMode: undefined, paymentState: undefined }),
+  paidDeskJob({ orderId: "ready-claim-case", fulfillment: fulfillment({ claimState: "ready" }) }),
+  paidDeskJob({ orderId: "unpaid-claim-case", fulfillment: fulfillment({ claimState: "unpaid" }) }),
+  paidDeskJob({ orderId: "no-claim-case", fulfillment: undefined }),
+  paidDeskJob({ orderId: "inconsistent-paid-case", paymentState: "review" }),
+  paidDeskJob({ orderId: "inconsistent-pending-case", stage: "pending" }),
+  operatorJob({ orderId: "inconsistent-processing-case", paymentState: "waiting" }),
+  paidDeskJob({ orderId: "inconsistent-done-case", stage: "done", paymentState: "expired" }),
+];
+const assertDeskHasNoPaymentControls = f => {
+  assert.equal(f.get('#ops-desk [data-op="recheck"]'), null);
+  assert.equal(f.get('#ops-desk #paid-form, #ops-desk #paylink-form, #ops-desk #quote-form'), null);
+  assert.equal(f.get('#ops-demo-toggle, #ops-reset, #queue-demo-toggle, .ops-demo'), null);
+  assert.equal(f.get('#ops-desk [data-lane="waiting"]'), null);
+  assert.doesNotMatch(f.get('#ops-desk').textContent, /演练|模拟订单|向支付宝查单|等待客户付款|等待顾客付款/);
+  assert.doesNotMatch(f.get('#ops-desk .ops-steps')?.textContent || '', /收款|付款|查款/);
+};
+
+test("desk excludes every unconfirmed, manual and inconsistent job across search and navigation", async t => {
+  const invalid = excludedDeskJobs();
+  const valid = paidDeskJob({ orderId: "eligible-case", accountTarget: "same" });
+  const f = await fixture(t, { queue: [...invalid, valid] });
+  assert.equal(f.get('#admin').dataset.view, 'desk');
+  assert.equal(f.doc.querySelectorAll('#ops-desk .ops-row').length, 1);
+  assertDeskHasNoPaymentControls(f);
+  for (const job of invalid) {
+    f.input('#ops-search', job.orderId);
+    assert.equal(f.get('#ops-desk .ops-row'), null, job.orderId);
+    assert.equal(f.get('#ops-ticket').dataset.state, 'empty', job.orderId);
+    assert.equal(f.get('#ops-ticket [data-op]'), null, job.orderId);
+  }
+  f.input('#ops-search', '');
+  for (const lane of ['ready', 'mine', 'issue', 'others', 'done', 'open']) {
+    await f.click('[data-lane="' + lane + '"]');
+    const rows = [...f.doc.querySelectorAll('#ops-desk .ops-row')];
+    assert.equal(rows.length, ['ready', 'open'].includes(lane) ? 1 : 0, lane);
+    assertDeskHasNoPaymentControls(f);
+  }
+  await f.click('[data-view-to="orders"]');
+  f.get('#filter').value = 'all';
+  f.get('#filter').dispatchEvent(new f.win.Event('change'));
+  assert.equal(f.get('#orders').children.length, invalid.length + 1);
+  await f.click('[data-view-to="desk"]');
+  await f.click('#ops-next');
+  assert.equal(f.doc.querySelectorAll('#ops-desk .ops-row').length, 1);
+  assert.equal(f.get('#ops-ticket').dataset.state, 'paid');
+  assertDeskHasNoPaymentControls(f);
+  assert.equal(f.calls.some(c => c.url.endsWith('/manage')), false);
+});
+
+test("payment cases stay in orders with provider recheck and manual legacy actions", async t => {
+  const queue = excludedDeskJobs();
+  const f = await fixture(t, { queue });
+  await f.click('[data-view-to="orders"]');
+  f.get('#filter').value = 'all';
+  f.get('#filter').dispatchEvent(new f.win.Event('change'));
+  for (const job of queue) {
+    assert.ok(f.get('[aria-label="查看订单 ' + job.orderId + '"]'), job.orderId);
+  }
+  await f.click('[data-queue="reported"]');
+  assert.ok(f.get('[aria-label="查看订单 review-case"]'));
+  assert.ok(f.get('[aria-label="查看订单 reported-case"]'));
+  await f.click('[aria-label="查看订单 review-case"]');
+  assert.match(f.get('#detail .actions').textContent, /向支付宝查单/);
+  await f.click('#detail .actions button');
+  await f.click('#confirm-yes');
+  assert.deepEqual(f.calls.find(c => c.url.endsWith('/manage')).body, { orderId: 'review-case', action: 'recheck' });
+  f.get('#filter').value = 'all';
+  f.get('#filter').dispatchEvent(new f.win.Event('change'));
+  for (const id of ['manual-case', 'no-intent-case']) {
+    await f.click('[aria-label="查看订单 ' + id + '"]');
+    assert.match(f.get('#detail .actions').textContent, /开始人工办理/);
+  }
+  assertDeskHasNoPaymentControls(f);
+});
+
+test("valid gateway settlement and automatic claim enter desk on polling for both providers", async t => {
+  for (const paymentMode of ['zpay', 'alipay']) {
+    const job = paidDeskJob({ paymentMode, paymentState: 'waiting', stage: 'awaiting_payment', fulfillment: fulfillment({ autoSubmit: true, claimState: 'unpaid' }) });
+    const f = await fixture(t, { queue: [job] });
+    assert.equal(f.get('#ops-desk .ops-row'), null);
+    job.paymentState = 'paid';
+    job.stage = 'paid';
+    await f.poll();
+    assert.equal(f.get('#ops-desk .ops-row'), null, 'payment alone does not bypass the claim gate');
+    job.fulfillment.claimState = 'claimed';
+    job.fulfillment.claimedAt = 1800000000;
+    await f.poll();
+    assert.equal(f.doc.querySelectorAll('#ops-desk .ops-row').length, 1);
+    assert.equal(f.get('#ops-ticket').dataset.state, 'paid');
+    assert.ok(f.get('#ops-ticket [data-op="confirmed"]'));
+    assertDeskHasNoPaymentControls(f);
+    assert.equal(f.calls.some(c => c.url.endsWith('/manage')), false);
+  }
+});
+
+test("only held recharge work counts as an issue and selected job disappears when eligibility is lost", async t => {
+  const held = operatorJob({ orderId: 'held-case', execution: { state: 'hold', revision: 2, receipt: 'HELD1234', reason: 'unknown' } });
+  const f = await fixture(t, { queue: [...excludedDeskJobs(), held, paidDeskJob({ orderId: 'eligible-case' })] });
+  assert.equal(f.get('[data-lane="issue"] b').textContent, '1');
+  await f.click('[data-lane="issue"]');
+  assert.equal(f.doc.querySelectorAll('#ops-desk .ops-row').length, 1);
+  assert.equal(f.get('#ops-ticket').dataset.state, 'hold');
+  for (const change of [
+    { paymentState: 'review' },
+    { paymentMode: 'manual' },
+    { fulfillment: fulfillment({ claimState: 'ready' }) },
+    { stage: 'reported' },
+  ]) {
+    const original = { ...held };
+    f.get('#ops-desk .ops-row').click();
+    Object.assign(held, change);
+    await f.poll();
+    assert.equal(f.get('[data-lane="issue"] b').textContent, '0');
+    assert.equal(f.get('#ops-desk .ops-row'), null);
+    assert.equal(f.get('#ops-ticket').dataset.state, 'empty');
+    assert.equal(f.get('#ops-ticket [data-op]'), null);
+    Object.assign(held, original);
+    await f.poll();
+    assert.equal(f.get('#ops-ticket').dataset.state, 'hold');
+  }
+});
+
+test("CSV matching and export exclude non-gateway and unsettled work", async t => {
+  const { matchReceipts } = await modulePromise;
+  const invalid = [
+    operatorJob({ paymentMode: 'manual' }),
+    operatorJob({ paymentMode: undefined }),
+    operatorJob({ paymentState: 'review' }),
+    operatorJob({ fulfillment: fulfillment({ claimState: 'ready' }) }),
+  ];
+  for (const job of invalid) {
+    assert.equal(matchReceipts('工单号,渠道单号\n' + job.orderId + ',CSV12345', [job], account('staff').user).size, 0);
+  }
+  const f = await fixture(t, { queue: [invalid[0]] });
+  let downloads = 0;
+  f.win.URL.createObjectURL = () => { downloads++; return 'blob:synthetic'; };
+  await f.click('#ops-export');
+  assert.equal(downloads, 0);
+  assert.match(f.get('#message').textContent, /没有需要回填的工单/);
+  const file = f.get('#ops-file');
+  Object.defineProperty(file, 'files', { value: [{ name: 'sheet.csv', size: 80, text: async () => '工单号,渠道单号\n' + invalid[0].orderId + ',CSV12345' }] });
+  await file.onchange({ target: file });
+  assert.match(f.get('#ops-matched').textContent, /匹配 0 笔/);
+  assert.equal(f.get('#ops-desk .ops-row'), null);
+  assert.equal(f.calls.some(c => c.url.endsWith('/manage')), false);
+});
+
+
+test("legacy manual processing remains actionable in orders without entering recharge desk", async t => {
+  const job = operatorJob({ paymentMode: undefined, paymentState: undefined, execution: { state: 'ready', revision: 1, receipt: '', channel: '' } });
+  const f = await fixture(t, { queue: [job] });
+  assert.equal(f.get('#ops-desk .ops-row'), null);
+  await f.click('[data-view-to="orders"]');
+  await f.click('.order-open');
+  assert.ok(f.get('#detail [data-op="prepare"]'));
+  assert.doesNotMatch(f.get('#detail').textContent, /转到充值台/);
+  assert.equal(f.get('#ops-desk .ops-row'), null);
+  assert.equal(f.calls.some(c => c.url.endsWith('/manage')), false);
+});
+
+test("manual receipt drafts survive blur and polling, block switching, and expire on takeover", async t => {
+  const job = operatorJob({ orderId: "legacy", paymentMode: undefined, paymentState: undefined });
+  const f = await fixture(t, { queue: [job, paidDeskJob({orderId: "other"})] });
+  await f.click('[data-view-to="orders"]');
+  await f.click('[aria-label="查看订单 legacy"]');
+  f.input("#manual-receipt", "LEGACY123");
+  f.get("#search").focus();
+  await f.poll();
+  assert.equal(f.get("#manual-receipt").value, "LEGACY123");
+  await f.click('[aria-label="查看订单 other"]');
+  assert.match(f.get("#message").textContent, /放弃编辑/);
+  assert.equal(f.get("#manual-receipt").value, "LEGACY123");
+  f.state.queue = [
+    { ...job, operator: "other_staff", execution: { ...job.execution, revision: 2 } },
+    f.state.queue[1],
+  ];
+  await f.poll();
+  assert.equal(f.get("#manual-receipt"), null);
+  await f.click('[aria-label="查看订单 other"]');
+  assert.equal(f.get("#detail").dataset.id, "other");
+  assert.equal(f.calls.some(c => c.url.endsWith('/manage')), false);
+});
+
+// Per-order checking cooldown affects neither other orders nor settlement polling.
+test("checking an original payment is limited per order, with recovery on settlement",async t=>{
+  const first = paidDeskJob({orderId:"first",stage:"awaiting_payment",paymentState:"review"});
+  const second = {...first, orderId:"second"};
+  const f = await fixture(t,{queue:[first,second],handler:async (url,body)=>{
+    if(url.endsWith("/manage") && body.action==="recheck") return {status:429,body:{error:"rate_limited"}};
+  }});
+  await f.click('[data-view-to="orders"]');
+  await f.click('[aria-label="查看订单 first"]');
+  const check = '#detail [data-action="recheck"]';
+  await f.click(check);
+  await f.click("#confirm-yes");
+  assert.match(f.get("#message").textContent,/查单请求/);
+  assert.ok(f.get(check).disabled);
+  await f.poll();
+  assert.ok(f.get(check).disabled);
+  await f.click('[aria-label="查看订单 second"]');
+  assert.ok(!f.get(check).disabled);
+  await f.click('[aria-label="查看订单 first"]');
+  assert.ok(f.get(check).disabled);
+  await f.click('[data-view-to="desk"]');
+  assert.ok(f.get("#message").hidden);
+  first.stage="paid"; first.paymentState="paid";
+  await f.poll();
+  assert.equal(f.doc.querySelectorAll("#ops-desk .ops-row").length,1);
+  assert.equal(f.calls.filter(c=>c.url.endsWith("/manage")).length,1);
 });

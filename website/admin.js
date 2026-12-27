@@ -63,7 +63,11 @@ const validFulfillment = (f, total) =>
     (f.claimedAt === null ||
       (Number.isSafeInteger(f.claimedAt) && f.claimedAt > 0)) &&
     (f.claimState !== "claimed" || f.claimedAt !== null));
-const needsRecharge = (o) => o.stage === "paid";
+// Manual receipts stay in order management. Billing and handoff must both
+// be complete before a gateway order is offered to an operator.
+const manualOrder = (o) => (o.paymentMode == null || o.paymentMode === "manual") && o.paymentState == null;
+const settled = (o) => automatic(o) && o.paymentState === "paid";
+const needsRecharge = (o) => o.stage === "paid" && (manualOrder(o) || settled(o));
 const guidance = (o) => ["registration-help", "install", "setup"].includes(o.service);
 const workLabels = { claimed: "已接单", submitted: "已提交渠道", hold: "异常待核实", done: "已交付" };
 const deliveryActions = new Set(["confirmed", "prepare", "submitted", "hold", "takeover", "done"]);
@@ -147,7 +151,12 @@ const specFor = (o) => [products.get(o.service),
   o.fulfillment?.region && o.fulfillment.region !== "default" ? regionLabel(o.fulfillment.region) : "",
   purposes[o.fulfillment?.purpose]].filter(Boolean).join(" · ");
 const serialPattern = /^(?!.*(?:sk[-_]|token|secret|password|bearer|session|cookie|api[-_]?key))(?=.*[0-9])[a-z0-9][a-z0-9_-]{5,31}$/i;
-const isJob = (o) => o.fulfillment?.claimState === "claimed" && ["paid", "processing", "done"].includes(o.stage);
+const releasedMembership = (o) => !guidance(o) && o.service !== "codex-credits" &&
+  o.fulfillment?.claimState === "claimed" &&
+  Number.isSafeInteger(o.fulfillment.claimedAt) && o.fulfillment.claimedAt > 0 &&
+  ["paid", "processing", "done"].includes(o.stage);
+const isJob = (o) => settled(o) && releasedMembership(o);
+const manualJob = (o) => manualOrder(o) && releasedMembership(o);
 const taskState = (o) => o.stage === "processing" ? o.execution?.state || "unavailable" : o.stage;
 
 function deskPriority(o, user) {
@@ -160,10 +169,9 @@ function deskPriority(o, user) {
   if (state === "started") return ["mine", "待录回执", "blue", 1];
   if (state === "submitted") return ["mine", "待验收", "blue", 2];
   if (state === "ready") return ["mine", "待核对", "teal", 3];
-  if (isJob(o) && state === "paid")
+  if (state === "paid")
     return ["ready", o.accountTarget === "same" ? "可接单" : "待联系", o.accountTarget === "same" ? "teal" : "amber", o.accountTarget === "same" ? 5 : 6];
-  if (o.paymentState === "review" || o.stage === "reported") return ["issue", "待查款", "amber", 7];
-  return ["waiting", stageLabel(o), "gray", 8];
+  return ["others", "待核对经办记录", "gray", 8];
 }
 
 // A file is an untrusted suggestion only. No addresses, account credentials, amounts or
@@ -227,6 +235,19 @@ export function mountAdmin(root, options = {}) {
   // Keep the work surface mounted across 15s polls. Never reuse a draft on
   // another order, another assignee, or a newer revision of the same job.
   let desk;
+  const rechecks = new Map();
+  let checkTimer;
+  function recheckStatus() {
+    win.clearTimeout(checkTimer);
+    const button = q('#detail [data-action="recheck"]');
+    if (!button) return;
+    const until = rechecks.get(button.dataset.order) || 0;
+    const remaining = Math.max(0, Math.ceil((until - Date.now()) / 1000));
+    button.disabled = busy || remaining > 0;
+    button.textContent = remaining ? "查单间隔 · " + remaining + " 秒后可再查" : "向支付宝查单";
+    if (remaining) checkTimer = win.setTimeout(recheckStatus, 1000);
+    else rechecks.delete(button.dataset.order);
+  }
   function setupDesk() {
     const nav = el("nav", undefined, "ops-nav");
     nav.setAttribute("aria-label", "工作台导航");
@@ -236,13 +257,8 @@ export function mountAdmin(root, options = {}) {
       <div class="ops-toolbar">
         <div><strong id="ops-summary">正在读取订单</strong><small id="ops-hint"></small></div>
         <div class="ops-tools">
-          <button id="ops-demo-toggle" type="button">演练一单</button>
           <button id="ops-next" type="button" class="primary">下一笔待办 →</button>
         </div>
-      </div>
-      <div class="ops-demo" hidden>
-        <strong>演练模式</strong><span>仅限虚构订单 · 不发起付款或充值</span>
-        <button id="ops-reset" type="button">重新演练</button>
       </div>
       <div class="ops-layout">
         <aside class="ops-rail" aria-label="充值队列">
@@ -265,8 +281,8 @@ export function mountAdmin(root, options = {}) {
     q(".intro").after(nav);
     q("#poll-note").after(surface);
     const ticket = q("#ops-ticket"), list = q(".ops-list"), input = q("#ops-search");
-    let active = null, lane = "open", last = "", cardsKey = "", sample = null, suggested = new Map();
-    let previousView = "desk", liveSelection = null, fileVersion = 0, pinned = false;
+    let active = null, lane = "open", last = "", cardsKey = "", suggested = new Map();
+    let previousView = "desk", fileVersion = 0, pinned = false;
     const btn = (text, run, cls) => {
       const b = el("button", text, cls);
       b.type = "button";
@@ -304,8 +320,8 @@ export function mountAdmin(root, options = {}) {
     };
     const titles = { desk: "充值台", orders: "订单与客服", pricing: "定价与利润", settings: "管理设置" };
     function view(name) {
-      if (name !== "desk" && sample) demo(false);
       if (name === "pricing" && root.dataset.view !== "pricing") previousView = root.dataset.view || "desk";
+      if (root.dataset.view !== name && q("#message")?.dataset.scope === "recheck") message("");
       root.dataset.view = name;
       surface.hidden = name !== "desk";
       q(".intro h1").textContent = titles[name];
@@ -339,7 +355,7 @@ export function mountAdmin(root, options = {}) {
     const synced = el("span", "正在同步", "ops-sync");
     synced.title = "每 15 秒刷新一次。请保持页面打开以接收提醒。";
     nav.append(synced);
-    const filters = { open: "待办", ready: "待接", mine: "在办", issue: "异常", waiting: "等待中", others: "同事", done: "已交付" };
+    const filters = { open: "待办", ready: "待接", mine: "在办", issue: "异常", others: "同事", done: "已交付" };
     for (const [key, label] of Object.entries(filters)) {
       const b = btn(label, () => {
         lane = key;
@@ -352,13 +368,13 @@ export function mountAdmin(root, options = {}) {
       b.append(el("b", "0"));
       q(".ops-tabs").append(b);
     }
-    const source = () => sample ? [sample] : items.filter(o =>
-      !!o.fulfillment && !["cancelled", "legacy_done", "legacy_confirmed"].includes(o.stage));
+    const source = () => items.filter(isJob);
     const attention = (o) => ["ready", "mine", "issue"].includes(deskPriority(o, user)[0]);
     const ordered = () => source().sort((a,b) => deskPriority(a, user)[3] - deskPriority(b, user)[3] ||
       (a.fulfillment.claimedAt || a.createdAt) - (b.fulfillment.claimedAt || b.createdAt) ||
       a.orderId.localeCompare(b.orderId));
     function choose(id) {
+      if (!items.some(o => o.orderId === id && isJob(o))) return;
       active = id;
       pinned = true;
       lane = "open";
@@ -390,36 +406,15 @@ export function mountAdmin(root, options = {}) {
       if (!dirty) renderDetail(o);
       q(".workspace").scrollIntoView?.({ block: "start" });
     }
-    function demo(on) {
-      fileVersion++;
-      if (on && !sample) liveSelection = { active, lane, pinned, search: input.value };
-      sample = on ? {
-        orderId: "DEMO-001", service: "chatgpt-plus", stage: "paid", price: 123,
-        accountTarget: "same", email: "demo@example.invalid", createdAt: Math.floor(Date.now()/1000),
-        fulfillment: { region: "PH", purpose: "renew", claimState: "claimed" },
-      } : null;
-      q(".ops-demo").hidden = !on;
-      q("#ops-batch").hidden = on;
-      q("#ops-demo-toggle").textContent = on ? "退出演练" : "演练一单";
-      active = on ? sample.orderId : liveSelection?.active;
-      lane = on ? "open" : liveSelection?.lane || "open";
-      pinned = on || !!liveSelection?.pinned;
-      input.value = on ? "" : liveSelection?.search || "";
-      last = "";
-      draw();
-    }
-    q("#ops-demo-toggle").onclick = () => demo(!sample);
-    q("#ops-reset").onclick = () => demo(true);
     q("#ops-next").onclick = next;
     input.oninput = () => { active = null; pinned = false; draw(); };
-    q("#queue-demo-toggle").onclick = () => { view("desk"); demo(true); };
     function matchable() {
       return items.filter(o => isJob(o) && canWork(o, user) && ["started","hold"].includes(taskState(o))
         && /^[0-9a-f-]{36}$/.test(o.orderId));
     }
     q("#ops-export").onclick = () => {
       const jobs = matchable();
-      if (!jobs.length || sample) return message("没有需要回填的工单。");
+      if (!jobs.length) return message("没有需要回填的工单。");
       if (jobs.length > 200) return message("请先处理部分待回填单，单次最多可导出 200 笔。", true);
       const text = "\uFEFF工单号,渠道单号\r\n" + jobs.slice(0,200).map(o => o.orderId + "," + (o.execution.receipt || "")).join("\r\n");
       const url = win.URL.createObjectURL(new win.Blob([text], { type: "text/csv;charset=utf-8" }));
@@ -429,13 +424,13 @@ export function mountAdmin(root, options = {}) {
     q("#ops-file").onchange = async (e) => {
       const f = e.target.files[0], version = ++fileVersion;
       e.target.value = "";
-      if (!f || sample) return;
+      if (!f) return;
       suggested.clear();
       draw();
       try {
         if (f.size > 32768 || !/\.csv$/i.test(f.name)) throw new Error("请选择 32 KB 以内的 CSV 文件。");
         const text = await f.text();
-        if (!surface.isConnected || sample || version !== fileVersion) return;
+        if (!surface.isConnected || version !== fileVersion) return;
         suggested = matchReceipts(text, items, user);
         q("#ops-matched").textContent = "匹配 " + suggested.size + " 笔。打开对应工单，核实后保存。";
         if (suggested.size) { last = ""; choose(suggested.keys().next().value); }
@@ -454,16 +449,18 @@ export function mountAdmin(root, options = {}) {
       if (!user || !surface.isConnected) return;
       const jobs = ordered();
       for (const [id, s] of suggested) {
-        if (!items.some(o => o.orderId === id && canWork(o,user) && o.execution?.revision === s.revision))
+        if (!items.some(o => o.orderId === id && isJob(o) && canWork(o,user) && o.execution?.revision === s.revision))
           suggested.delete(id);
       }
       const count = group => jobs.filter(o => deskPriority(o,user)[0] === group).length;
       const amount = jobs.filter(attention).length;
-      q("#ops-summary").textContent = amount ? count("ready") + " 笔待接 · " + count("mine") + " 笔在办 · " + count("issue") + " 笔异常" : "当前没有可办理的充值";
-      q("#ops-hint").textContent = sample ? "演练单与真实队列隔离" :
-        amount ? "优先处理异常与未办完的工单，同类按先后排序" : "收款核实后自动排队";
-      q("#ops-next").hidden = !amount || !!sample;
-      const calls = items.filter(o => o.supportRequested || (!o.fulfillment && !terminal(o))).length +
+      if (!jobs.length) { lane = "open"; input.value = ""; }
+      surface.classList.toggle("ops-clear", !jobs.length);
+      q("#ops-summary").textContent = amount ? count("ready") + " 笔待接 · " + count("mine") + " 笔在办 · " + count("issue") + " 笔异常" : "当前没有待办充值";
+      q("#ops-hint").textContent = amount ? "优先处理异常与在办工单" : "平台确认到账后自动入队";
+      q("#ops-next").hidden = !amount;
+      q("#ops-batch").hidden = !matchable().length;
+      const calls = items.filter(o => o.supportRequested || (!terminal(o) && (!o.fulfillment || manualJob(o) || o.paymentState === "review" || o.stage === "reported"))).length +
         q("#consultations").querySelectorAll(".consultation").length;
       const ordersTab = q('[data-view-to="orders"]');
       let countTag = ordersTab.querySelector("b");
@@ -507,7 +504,7 @@ export function mountAdmin(root, options = {}) {
         if (!visible.length) list.append(el("p", needle ? "没有匹配的工单" : "此队列已清空", "ops-empty"));
         list.scrollTop = scroll;
       }
-      const fingerprint = JSON.stringify([current, suggested.get(active), sample !== null, needle && !current]);
+      const fingerprint = JSON.stringify([current, suggested.get(active), jobs.length === 0, lane, needle && !current]);
       if (fingerprint === last) return;
       last = fingerprint;
       ticket.replaceChildren();
@@ -515,53 +512,34 @@ export function mountAdmin(root, options = {}) {
       if (!current) {
         const empty = el("div",undefined,"ops-empty");
         empty.innerHTML = '<svg viewBox="0 0 48 48" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M6 26l6-15h24l6 15v11H6zM6 26h12l3 4h6l3-4h12M19 19l4 4 7-7"/></svg>';
-        empty.append(el("h2", needle ? "没有匹配结果" : "队列已处理完"),
-          el("p", needle ? "试试完整单号或联系邮箱。" : "这里显示会员充值，以及你需要跟进的订单。"));
+        empty.append(el("h2", needle ? "没有匹配结果" : lane !== "open" ? "该队列暂无工单" : "暂无待办充值"),
+          el("p", needle ? "试试完整单号或联系邮箱。" : lane !== "open" ? "可以切换到其他队列。" : "平台确认到账后，会员订单会自动出现在这里。"));
         if (lane !== "open" || needle) empty.append(btn("返回待办", next,"primary"));
-        else empty.append(btn("用模拟订单练习", () => demo(true),"primary"));
         ticket.append(empty);
         return;
       }
       renderTask(current);
     }
-    function simulate(o, body) {
-      if (!sample || o !== sample) return;
-      const x = o.execution;
-      if (body.action === "confirmed") {
-        o.stage = "processing";
-        o.operator = user.username;
-        o.execution = {state:"ready",revision:0,receipt:"",channel:""};
-      } else if (body.action === "prepare") {
-        Object.assign(x,{state:"started",channel:body.channel});
-      } else if (body.action === "submitted") {
-        Object.assign(x,{state:"submitted",receipt:body.receipt,reason:""});
-      } else if (body.action === "hold") {
-        Object.assign(x,{state:"hold",reason:body.reason});
-      } else if (body.action === "done") {
-        o.stage = "done";
-        x.state = "done";
-      }
-      if (x) x.revision++;
-      draw();
-    }
-
-    function renderTask(o) {
+    function renderTask(o, target = ticket) {
+      const embedded = target !== ticket;
+      if (embedded ? !manualJob(o) : !isJob(o)) return;
+      const prefix = embedded ? "manual-" : "ops-";
       const state = taskState(o), x = o.execution, own = canWork(o,user);
       const [,tag,tone] = deskPriority(o,user);
       const f = o.fulfillment, same = o.accountTarget === "same";
-      const paid = isJob(o), done = o.stage === "done";
+      const done = o.stage === "done";
       const top = line(badge(tag,tone));
-      if (!sample) top.append(btn(o.supportRequested ? "处理客户求助 →" : "订单详情 →", () => showOrder(o),"ops-link"));
+      if (!embedded) top.append(btn(o.supportRequested ? "处理客户求助 →" : "订单详情 →", () => showOrder(o),"ops-link"));
       const product = el("div",undefined,"ops-product");
       const img = el("img");
       img.alt = "";
       img.src = "/art/" + ({chatgpt:"chatgpt",claude:"claude",google:"google"}[o.service.split("-")[0]] || "tools") + ".webp";
       const title = el("div");
-      title.append(el("h2",products.get(o.service)),el("p",[regions.get(f.region),purposes[f.purpose],paid ? "收款已核实" : stageLabel(o)].filter(Boolean).join(" · ")));
+      title.append(el("h2",products.get(o.service)),el("p",[regions.get(f.region),purposes[f.purpose],embedded ? "人工核销" : "已到账"].filter(Boolean).join(" · ")));
       product.append(img, title, el("strong",money(o.price)));
       const steps = el("ol",undefined,"ops-steps");
-      const index = done ? 5 : state === "submitted" && x.receipt ? 4 : ["started","hold","submitted"].includes(state) ? 3 : o.stage === "processing" ? 2 : paid ? 1 : 0;
-      ["收款","接单","核对账号","渠道办理","交付"].forEach((label,i)=>{
+      const index = done ? 4 : state === "submitted" && x.receipt ? 3 : ["started","hold","submitted"].includes(state) ? 2 : o.stage === "processing" ? 1 : 0;
+      ["接单","核对账号","渠道办理","交付"].forEach((label,i)=>{
         const li = el("li",label,i < index ? "done" : "");
         if (i === index) li.setAttribute("aria-current","step");
         steps.append(li);
@@ -584,10 +562,11 @@ export function mountAdmin(root, options = {}) {
       const tip = (heading,desc) => pane.append(el("h3",heading),el("p",desc));
       const action = (name,label,explain,extra=()=>({}),cls="primary") => {
         const b = btn(label, () => {
-          if (busy || pending || !b.isConnected || o.orderId !== active) return;
+          if (busy || pending || !b.isConnected || o.orderId !== (embedded ? selected : active)) return;
+          const current = items.find(item => item.orderId === o.orderId);
+          if (!current || (embedded ? !manualJob(current) : !isJob(current))) return;
           const body = { orderId:o.orderId, action:name, ...(name === "confirmed" ? {} : {revision:x?.revision}), ...extra() };
-          pinned = true;
-          if (sample) return simulate(o,body);
+          if (!embedded) pinned = true;
           confirm("manage",body,explain + "\n" + specFor(o) + " · " + money(o.price) +
             "\n工单 " + o.orderId + (body.receipt || x?.receipt ? "\n渠道单号 " + (body.receipt || x.receipt) : ""));
         },cls);
@@ -595,28 +574,13 @@ export function mountAdmin(root, options = {}) {
         tools.append(b);
         return b;
       };
-      ticket.append(top,product,steps,facts,pane);
+      target.append(top,product,steps,facts,pane);
       const contactText = "您好，您购买的 " + specFor(o) + " 已收款。请核对本人账号、订阅状态和账单地区。" +
         (o.accountTarget ? "如需本人操作，我们会与您确认。" : "请在 FrameAI「我的订单」选择办理账号。") +
         "请勿发送密码、验证码或登录信息。";
       if (done) {
-        tip(sample ? "演练完成" : "充值已交付",sample ? "模拟流程已结束。没有发送真实订单或扣款。" : "原订单已同步完成状态。请勿再次充值。");
-        tools.append(sample ? btn("退出演练", () => demo(false),"primary") : btn("处理下一笔",next,"primary"));
-      } else if (!paid) {
-        const waiting = o.stage === "paid";
-        const check = o.stage === "reported" || o.paymentState === "review";
-        if (o.paymentIssue === "balance") tip("请管理员检查收款渠道",balanceNotice);
-        else tip(waiting ? "还没收到客户的办理确认" : check ? "先核实原交易" : "等待客户付款",
-          waiting ? "客户在原订单提交办理后，此单才能领取。" : check ? "请在订单中核对收款结果。确认收款前不能充值。" :
-          "收款核实后自动转入可接单队列。如果客户已付款，请查原单。");
-        if (automatic(o) && ["waiting","review"].includes(o.paymentState) && ["pending","awaiting_payment"].includes(o.stage)) {
-          tools.append(btn("核对原单收款", () => {
-            pinned = true;
-            confirm("manage",{orderId:o.orderId,action:"recheck"},
-              "向支付宝查询原交易。核实到账后自动核销，不会发起新扣款。\n" + specFor(o) + " · " + money(o.price) + "\n工单 " + o.orderId);
-          },"primary"));
-        } else tools.append(btn(check ? "去查款" : "查看原单",()=>showOrder(o),"primary"));
-        tools.append(btn("演练一单",()=>demo(true)));
+        tip("充值已交付", "原订单已同步完成状态。");
+        if (ordered().some(attention)) tools.append(btn("处理下一笔",next,"primary"));
       } else if (o.stage === "paid") {
         tip("可以接单",same ? "顾客已选下单邮箱。接单后核对套餐、地区与本人授权。" :
           "接单后先联系客户确认办理账号。联系邮箱不能直接当作充值账号。");
@@ -630,13 +594,13 @@ export function mountAdmin(root, options = {}) {
         tip(same ? "核对办理账号与地区" : "先向顾客核实办理账号",
           same ? "客户已选下单邮箱。请确认实际账号符合本次办理条件。" : "请用联系邮箱核对目标账号。登录和授权由用户本人完成。");
         const route = el("label","办理方式");
-        const select = el("select"); select.id="ops-channel";
+        const select = el("select"); select.id = prefix + "channel";
         for (const [id,label] of Object.entries(channelNames)) {
           const opt = el("option",label); opt.value = id; select.append(opt);
         }
         route.append(select);
         const check = el("label",undefined,"ops-check");
-        const verified = el("input"); verified.type="checkbox"; verified.id="ops-verified";
+        const verified = el("input"); verified.type="checkbox"; verified.id = prefix + "verified";
         check.append(verified,el("span","已向客户核对本人账号、授权、套餐及适用地区"));
         pane.append(route,check);
         const go = action("prepare","生成办理单","核对无误并锁定这笔办理单？这一步不会向渠道下单。",()=>({verified:verified.checked,channel:select.value}));
@@ -663,11 +627,11 @@ export function mountAdmin(root, options = {}) {
         if (!reconcile) pane.append(el("div",packet,"ops-handoff"), copy("复制办理单",packet));
         const field = el("label",reconcile ? "原渠道单号" : "渠道单号");
         const serial = el("input");
-        serial.id = "ops-receipt";
+        serial.id = prefix + "receipt";
         serial.autocomplete = "off";
         serial.spellcheck = false;
         serial.placeholder = "6–32 位业务编号，至少含一位数字";
-        const match = suggested.get(o.orderId);
+        const match = embedded ? null : suggested.get(o.orderId);
         if (match) {
           serial.value = match.receipt;
           pane.append(badge("已匹配回执 · 请核实","blue"));
@@ -683,28 +647,28 @@ export function mountAdmin(root, options = {}) {
           serial.setAttribute("aria-invalid",String(!!value && save.disabled));
         };
         serial.oninput();
-        if (sample) tools.append(btn("模拟返回单号",()=>{serial.value=x.receipt || "DEMO123456";serial.oninput();}));
       }
       pane.append(tools);
       if (own && ["started","submitted"].includes(state)) {
         const problem = el("details",undefined,"ops-more");
         problem.append(el("summary","遇到问题，暂停办理"));
-        const reason = el("select"); reason.id = "ops-reason";
+        const reason = el("select"); reason.id = prefix + "reason";
         reason.setAttribute("aria-label","异常原因");
         for (const [id,name] of Object.entries(reasonNames)) {
           const opt = el("option",name); opt.value=id; reason.append(opt);
         }
         const hold = action("hold","暂停并查原单","暂停办理并保留原交易，核实前不再充值？",()=>({reason:reason.value}),"ops-warn");
         problem.append(reason,hold);
-        ticket.append(problem);
+        target.append(problem);
       }
-      ticket.append(line(el("small","工单 " + o.orderId),copy("复制单号",o.orderId)));
+      target.append(line(el("small","工单 " + o.orderId),copy("复制单号",o.orderId)));
     }
     ticket.addEventListener("input", () => { pinned = true; });
     ticket.addEventListener("focusin", () => { pinned = true; });
     view("desk");
     return {
       view, choose, draw,
+      manual(o, container) { renderTask(o, container); },
       closePrices: () => view(previousView),
       sync: (ok) => {
         synced.dataset.offline = String(!ok);
@@ -712,9 +676,10 @@ export function mountAdmin(root, options = {}) {
         if (ok) draw();
       },
       restore: () => {
-        const verify = q("#ops-verified");
-        if (verify) verify.onchange();
-        q("#ops-receipt")?.oninput();
+        for (const prefix of ["ops", "manual"]) {
+          q("#" + prefix + "-verified")?.onchange();
+          q("#" + prefix + "-receipt")?.oninput();
+        }
       },
     };
   }
@@ -733,6 +698,8 @@ export function mountAdmin(root, options = {}) {
       throw new Error("暂时无法连接服务，请检查网络后重试。");
     }
     if (dead || version !== generation) throw new Error(staleMessage);
+    if (r.status === 429 && endpoint === "manage" && body.action === "recheck")
+      throw new Error("查单请求过于频繁，稍后可在原单重查。收款确认后会自动更新。");
     if (r.status === 401 || r.status === 403) {
       clearAccess();
       let denied;
@@ -763,17 +730,20 @@ export function mountAdmin(root, options = {}) {
     }
     return data;
   }
-  function message(text, error = false) {
+  function message(text, error = false, scope = "") {
     if (dead || text === staleMessage) return;
     const n = q("#message");
     if (n) {
       n.textContent = text;
+      n.dataset.scope = scope;
       n.hidden = !text;
       n.classList.toggle("error", error);
     }
   }
   function stop() {
     if (timer) win.clearInterval(timer);
+    win.clearTimeout(checkTimer);
+    rechecks.clear();
     timer = null;
     baseline = false;
     notices = 0;
@@ -910,7 +880,7 @@ export function mountAdmin(root, options = {}) {
     q(".workspace").before(consultations);
     const queuePanel = el("section", undefined, "panel recharge-queue");
     queuePanel.setAttribute("aria-labelledby", "queue-title");
-    queuePanel.innerHTML = '<div class="queue-heading"><div><h2 id="queue-title">收款与充值</h2><p class="note">核对到账后接单，交付后确认完成。</p></div><button id="queue-demo-toggle" type="button">演练一单</button></div><div class="queue-filters" role="group" aria-label="收款与充值快捷筛选"><button type="button" data-queue="reported"><span>查账</span><strong data-queue-count="reported">0 笔</strong><small>付款上报 / 支付待查</small></button><button type="button" id="recharge-todo" data-queue="paid"><span>已收款 · 待办理</span><strong data-queue-count="paid">0 笔</strong><small>核对商品后领取办理</small></button><button type="button" data-queue="processing"><span>办理中</span><strong data-queue-count="processing">0 笔</strong><small>含渠道待确认和异常</small></button><button type="button" data-queue="done"><span>已完成</span><strong data-queue-count="done">0 笔</strong><small>交付已确认</small></button></div><p id="queue-hint" class="note queue-hint" role="status"></p>';
+    queuePanel.innerHTML = '<div class="queue-heading"><div><h2 id="queue-title">收款与充值</h2><p class="note">核对到账后接单，交付后确认完成。</p></div></div><div class="queue-filters" role="group" aria-label="收款与充值快捷筛选"><button type="button" data-queue="reported"><span>查账</span><strong data-queue-count="reported">0 笔</strong><small>付款上报 / 支付待查</small></button><button type="button" id="recharge-todo" data-queue="paid"><span>已收款 · 待办理</span><strong data-queue-count="paid">0 笔</strong><small>核对商品后领取办理</small></button><button type="button" data-queue="processing"><span>办理中</span><strong data-queue-count="processing">0 笔</strong><small>含渠道待确认和异常</small></button><button type="button" data-queue="done"><span>已完成</span><strong data-queue-count="done">0 笔</strong><small>交付已确认</small></button></div><p id="queue-hint" class="note queue-hint" role="status"></p>';
     consultations.before(queuePanel);
     const completeOption = el("option", "已完成");
     completeOption.value = "done";
@@ -1025,6 +995,11 @@ export function mountAdmin(root, options = {}) {
   }
   async function mutate(endpoint, body, success = "操作已保存。") {
     if (busy) return;
+    if (endpoint === "manage" && body.action === "recheck") {
+      const now = Date.now();
+      if (rechecks.get(body.orderId) > now) return;
+      rechecks.set(body.orderId, now + 30000);
+    }
     busy = true;
     for (const b of root.querySelectorAll("button")) b.disabled = true;
     for (const input of root.querySelectorAll("#pricing-panel input, #pricing-panel select")) input.disabled = true;
@@ -1059,20 +1034,22 @@ export function mountAdmin(root, options = {}) {
         currentContact = { ...body };
         renderContact();
       }
-      if (endpoint === "manage") dirty = false;
+      if (endpoint === "manage" && body.orderId === selected) dirty = false;
       if ((await refresh(endpoint === "manage")) === false && endpoint === "manage") {
         message("操作已保存，进度刷新失败。请先刷新订单，不要重复办理。", true);
         return;
       }
-      message(success);
+      message(success, false, body.action === "recheck" ? "recheck" : "");
     } catch (e) {
       const updatingWork = endpoint === "manage" && deliveryActions.has(body.action);
       if (updatingWork && !dead && user) await refresh(true);
-      message(e.message + (updatingWork && user ? " 请核实经办人与当前状态，勿重复提交充值。" : ""), true);
+      message(e.message + (updatingWork && user ? " 请核实经办人与当前状态，勿重复提交充值。" : ""), true,
+        body.action === "recheck" ? "recheck" : "");
     } finally {
       busy = false;
       for (const b of root.querySelectorAll("button")) b.disabled = false;
       desk?.restore();
+      recheckStatus();
       for (const input of root.querySelectorAll("#pricing-panel input, #pricing-panel select")) input.disabled = false;
     }
   }
@@ -1107,7 +1084,9 @@ export function mountAdmin(root, options = {}) {
       const events = [],
         nextSeen = new Set();
       for (const o of data.items) {
-        const keys = [o.orderId + ":new"];
+        // A gateway order awaiting payment is not a task. Explicit requests for
+        // support and incoming legacy orders still belong in the service inbox.
+        const keys = automatic(o) && o.fulfillment && !settled(o) ? [] : [o.orderId + ":new"];
         let paidAlert = false;
         if (needsRecharge(o) && !paidSeen.has(o.orderId)) {
           events.push(o.orderId + ":paid");
@@ -1164,6 +1143,8 @@ export function mountAdmin(root, options = {}) {
       const previous = items.find((o) => o.orderId === selected);
       items = data.items;
       desk?.sync(true);
+      const feedback = q("#message")?.dataset.scope;
+      if (feedback === "sync" || (feedback === "recheck" && items.some(o => o.orderId === selected && settled(o)))) message("");
       renderList();
       const order = items.find((o) => o.orderId === selected);
       if (!order && selected) {
@@ -1174,7 +1155,10 @@ export function mountAdmin(root, options = {}) {
         );
       } else if (
         order &&
-        (force || previous?.operator !== order.operator || previous?.workState !== order.workState ||
+        ((force && !(dirty && manualJob(order))) ||
+          previous?.operator !== order.operator || previous?.workState !== order.workState ||
+          previous?.paymentMode !== order.paymentMode || previous?.paymentState !== order.paymentState ||
+          ((automatic(order) || previous?.execution) && previous?.stage !== order.stage) ||
           previous?.accountTarget !== order.accountTarget || previous?.execution?.revision !== order.execution?.revision ||
           (!dirty &&
             !q("#detail").contains(doc.activeElement) &&
@@ -1186,7 +1170,7 @@ export function mountAdmin(root, options = {}) {
         new Date().toLocaleTimeString("zh-CN") +
         "。关闭页面后不会通知。";
     } catch (e) {
-      if (!dead && token === refreshToken) { desk?.sync(false); message(e.message, true); }
+      if (!dead && token === refreshToken) { desk?.sync(false); message(e.message, true, "sync"); }
       return false;
     } finally {
       if (token === refreshToken) refreshing = false;
@@ -1199,7 +1183,7 @@ export function mountAdmin(root, options = {}) {
     q("#alerts").textContent =
       "有 " +
       notices +
-      " 项新动态（新单 / 客服请求 / 付款上报 / 已收款或待人工办理 / 账号核对 / 售前咨询），请查看工作台。点此清除提醒。";
+      " 项新动态，请查看充值台或订单与客服。点此清除提醒。";
     if (win.Notification?.permission === "granted") {
       try {
         new win.Notification(
@@ -1250,7 +1234,7 @@ export function mountAdmin(root, options = {}) {
     const queueCount = items.filter((o) => matchesQueue(o, filter)).length;
     q("#queue-hint").textContent = hints[filter]
       ? queueCount ? "已选「" + ({ reported: "查账", paid: "已收款 · 待办理", processing: "办理中", done: "已完成" })[filter] + "」，在下方选择订单继续处理。" : hints[filter]
-      : "选择队列查看订单，首次使用可点「演练一单」。";
+      : "选择队列查看订单。";
     const needle = search.trim().toLowerCase();
     const visible = items.filter(
       (o) =>
@@ -1287,6 +1271,7 @@ export function mountAdmin(root, options = {}) {
           message("请先完成当前编辑，或点击「放弃编辑并更新」后再切换订单。");
           return;
         }
+        if (o.orderId !== selected && q("#message")?.dataset.scope === "recheck") message("");
         selected = o.orderId;
         dirty = false;
         renderDetail(o);
@@ -1339,7 +1324,7 @@ export function mountAdmin(root, options = {}) {
     q("#empty").hidden = visible.length > 0;
     q("#empty").textContent = needle
       ? "未找到匹配订单。请更换关键词，或点击上方队列清除搜索。"
-      : hints[filter] || "暂无待办订单。可刷新订单，或点击「演练一单」熟悉流程。";
+      : hints[filter] || "暂无待办订单。";
     q("#count").textContent =
       "显示 " +
       visible.length +
@@ -1452,7 +1437,7 @@ export function mountAdmin(root, options = {}) {
       }
     }
     if (membership && processing && own && o.execution && !terminal(o)) {
-      message.textContent = "在充值台查看核对记录、办理单和渠道回执。";
+      message.textContent = manualJob(o) ? "此单由人工核销，请在本页继续办理。" : "在充值台查看核对记录、办理单和渠道回执。";
     }
     if (membership && paid && !terminal(o) && !requiresClaim) {
       const info = el("div", undefined, "work-target");
@@ -1486,6 +1471,11 @@ export function mountAdmin(root, options = {}) {
   }
   function renderDetail(o) {
     const detail = q("#detail");
+    dirty = false;
+    function markEdited() {
+      dirty = true;
+      q("#discard").hidden = false;
+    }
     const keepOpen = detail.dataset.id === o.orderId && detail.querySelector(".work-more")?.open;
     detail.dataset.id = o.orderId;
     detail.innerHTML =
@@ -1591,6 +1581,10 @@ export function mountAdmin(root, options = {}) {
         b.className = "primary";
       b.type = "button";
       actions.append(b);
+      if (actionName === "recheck") {
+        b.dataset.order = o.orderId;
+        recheckStatus();
+      }
       b.addEventListener("click", () =>
         confirm(
           "manage",
@@ -1625,8 +1619,8 @@ export function mountAdmin(root, options = {}) {
         "确认已通过下单邮箱或已约定渠道回应客户？这会清除客服待办标记。",
       );
     if (
-      o.stage === "paid" &&
-      (!o.fulfillment || o.fulfillment.claimState === "claimed")
+      needsRecharge(o) &&
+      (!o.fulfillment || isJob(o) || manualJob(o))
     )
       action("开始人工办理", "confirmed", "接下此单，由你负责办理和交付？请先确认接单成功，再执行实际操作。");
     if (isJob(o) && !terminal(o)) {
@@ -1639,7 +1633,16 @@ export function mountAdmin(root, options = {}) {
       action("接管办理", "takeover", "已与原经办人核对进度且确认停止原操作？接管会转移办理权限，不会撤回已提交的充值。");
     if (!o.fulfillment && canWork(o, user))
       action("确认已实际交付","done","请核对实际交付结果。确认已完成本单服务？");
-    detail.insertBefore(workPanel(o, actions), dl);
+    const panel = workPanel(o, actions);
+    detail.insertBefore(panel, dl);
+    // Existing manual orders never enter the automatic fulfillment queue.
+    if (manualJob(o) && o.stage === "processing" && o.execution) {
+      const manual = el("section", undefined, "manual-ticket");
+      panel.replaceChildren(el("strong",specFor(o)),manual,actions);
+      desk.manual(o, manual);
+      manual.addEventListener("input", markEdited);
+      manual.addEventListener("change", markEdited);
+    }
     if (o.fulfillment && (["paid", "processing", "done"].includes(o.stage))) {
       const more = el("details", undefined, "work-more");
       more.open = !!keepOpen;
@@ -1675,10 +1678,7 @@ export function mountAdmin(root, options = {}) {
       submit.type = "submit";
       f.append(submit);
       detail.append(f);
-      f.addEventListener("input", () => {
-        dirty = true;
-        q("#discard").hidden = false;
-      });
+      f.addEventListener("input", markEdited);
       f.addEventListener("submit", (e) => {
         e.preventDefault();
         handler(f);

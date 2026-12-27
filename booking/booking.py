@@ -1255,7 +1255,8 @@ class Store:
             elif action == "resolve":
                 db.execute("UPDATE order_progress SET support_requested=0 WHERE order_id=?", (order_id,))
             elif action == "confirmed":
-                if stage not in ("paid", "processing"):
+                if (stage not in ("paid", "processing")
+                        or self._payment_fields(db, order_id).get("paymentState") not in (None, "paid")):
                     raise ValueError("processing requires verified payment")
                 if db.execute("SELECT 1 FROM fulfillments WHERE order_id=? AND claimed_at IS NULL", (order_id,)).fetchone():
                     raise ValueError("owner must submit the paid order before fulfillment")

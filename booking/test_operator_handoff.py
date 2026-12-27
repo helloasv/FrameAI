@@ -189,6 +189,52 @@ class OperatorHandoffTests(StoreFixture, unittest.TestCase):
         self.step(2, order_id, 'done')
         self.assertEqual(self.item(order_id)['paymentState'], 'paid')
 
+    def test_claim_requires_effective_gateway_payment_even_with_paid_claimed_stage(self):
+        self.store = booking.Store(self.path, FakeGateway())
+        order_id = self.store.create(payload(service='chatgpt-plus', expectedPrice=180,
+            selection=selection(autoSubmit=True)), 1)[0]['orderId']
+        with self.store.connection() as db:
+            db.execute("UPDATE order_progress SET stage='paid' WHERE order_id=?", (order_id,))
+            self.store._issue_code(db, order_id)
+            intent = dict(db.execute('SELECT * FROM payment_intents WHERE order_id=?', (order_id,)).fetchone())
+            before_audit = db.execute('SELECT count(*) FROM portal_audit').fetchone()[0]
+        for raw_state, binding, expires_at, effective in (
+                ('waiting', intent['gateway_binding'], intent['expires_at'], 'waiting'),
+                ('review', intent['gateway_binding'], intent['expires_at'], 'review'),
+                ('waiting', intent['gateway_binding'], 0, 'review'),
+                ('waiting', 'synthetic_other_gateway', intent['expires_at'], 'review')):
+            with self.subTest(raw_state=raw_state, binding=binding, expires_at=expires_at):
+                with self.store.connection() as db:
+                    db.execute('UPDATE payment_intents SET state=?,gateway_binding=?,expires_at=? WHERE order_id=?',
+                               (raw_state, binding, expires_at, order_id))
+                self.assertEqual(self.item(order_id)['paymentState'], effective)
+                with self.assertRaisesRegex(ValueError, 'processing requires verified payment'):
+                    self.manage(2, order_id, 'confirmed')
+                with self.assertRaisesRegex(ValueError, 'processing requires verified payment'):
+                    self.store.mutate(order_id, 'confirmed', actor='cli', _cli=True)
+                self.assertEqual(self.item(order_id)['stage'], 'paid')
+                self.assertNotIn('operator', self.item(order_id))
+                with self.store.connection() as db:
+                    self.assertEqual(db.execute('SELECT count(*) FROM portal_audit').fetchone()[0], before_audit)
+
+    def test_unpaid_gateway_still_blocks_execution_and_takeover(self):
+        self.store = booking.Store(self.path, FakeGateway())
+        order_id = self.store.create(payload(service='chatgpt-plus', expectedPrice=180,
+            selection=selection(autoSubmit=True)), 1)[0]['orderId']
+        self.store.accept_payment({'out_trade_no': order_id.replace('-', ''), 'amount_fen':18000,
+                                   'trade_no':'synthetic_trade'})
+        self.manage(2, order_id, 'confirmed')
+        for state in ('waiting', 'review'):
+            with self.subTest(state=state):
+                with self.store.connection() as db:
+                    db.execute('UPDATE payment_intents SET state=? WHERE order_id=?', (state, order_id))
+                self.rejected(2, order_id, 'prepare', 409, 'execution_conflict',
+                              revision=0, channel='manual', verified=True)
+                self.rejected(4, order_id, 'takeover', 409, 'execution_conflict',
+                              revision=0, expectedOperator='staff001')
+                self.assert_work(order_id, 'staff001', 'claimed')
+                self.assertEqual(self.execution(order_id)['revision'], 0)
+
     def test_competing_prepare_and_takeover_have_one_winner(self):
         order_id = self.create_order()
         self.manage(2, order_id, 'confirmed')
