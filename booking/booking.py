@@ -694,7 +694,7 @@ class Store:
             self.audit(db, "operator", "restore_unissued", order_id)
 
     def hosted_destination(self, token):
-        if not self.hosted or not re.fullmatch("[0-9a-f]{48}", token):
+        if self.checkout_mode != "zpay" or not re.fullmatch("[0-9a-f]{48}", token):
             raise OrderNotFound()
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -718,22 +718,84 @@ class Store:
         return destination
 
     def _payment_fields(self, db, order_id, *, staff=False):
-        row = db.execute("SELECT state,gateway_binding,expires_at,provider,out_trade_no FROM payment_intents WHERE order_id=?", (order_id,)).fetchone()
+        row = db.execute("SELECT state,gateway_binding,expires_at,provider,out_trade_no,created_at FROM payment_intents WHERE order_id=?", (order_id,)).fetchone()
         if row is None:
             return {}
         state = row["state"]
         if state != "paid" and (row["gateway_binding"] != self.gateway_binding or row["expires_at"] <= int(time.time())):
             state = "review"
         result = {"paymentMode": row["provider"], "paymentState": state}
+        if row["provider"] == "zpay" and state in ("waiting", "review"):
+            event = self._issuance_event(db, order_id)
+            if state == "waiting" and event and event["action"] == "zpay_link":
+                result["paymentDisplay"] = "link"
+            if state == "review" and row["state"] == "review" and event and event["action"] == "zpay_balance":
+                result["paymentIssue"] = "balance" if staff else "unavailable"
+                if (not staff and not self.hosted and row["gateway_binding"] == self.gateway_binding
+                        and row["created_at"] > int(time.time()) - PAYMENT_RECONCILE_SECONDS + PAYMENT_LIFETIME_SECONDS):
+                    result["canRequestQr"] = True
         if staff:
             result["merchantOrder"] = row["out_trade_no"]
         return result
 
+    @staticmethod
+    def _issuance_event(db, order_id):
+        return db.execute("""SELECT audit_id,action FROM portal_audit WHERE order_id=?
+            AND action IN ('zpay_balance','zpay_retry','zpay_link')
+            ORDER BY audit_id DESC LIMIT 1""", (order_id,)).fetchone()
+
+    def retry_code(self, order_id, owner, client_ip):
+        """Only an explicit no-funds refusal can qualify for a fresh request."""
+        if self.checkout_mode != "zpay" or self.hosted or not isinstance(order_id, str):
+            raise Conflict()
+        if not isinstance(client_ip, str) or "%" in client_ip:
+            raise PortalError(503, "temporarily_unavailable")
+        try:
+            client_ip = str(ipaddress.ip_address(client_ip))
+        except ValueError:
+            raise PortalError(503, "temporarily_unavailable") from None
+
+        def eligible(db):
+            row = db.execute("""SELECT i.out_trade_no,i.amount_fen FROM payment_intents i
+                JOIN orders o USING(order_id) JOIN order_progress p USING(order_id)
+                JOIN portal_order_owners x USING(order_id)
+                WHERE i.order_id=? AND x.user_id=? AND i.gateway_binding=? AND i.provider='zpay'
+                AND i.state='review' AND i.trade_no IS NULL AND i.amount_fen=o.price*100
+                AND p.stage='pending' AND p.payment_url IS NULL AND i.created_at>?""",
+                (order_id, owner, self.gateway_binding, int(time.time()) - PAYMENT_RECONCILE_SECONDS
+                 + PAYMENT_LIFETIME_SECONDS)).fetchone()
+            event = self._issuance_event(db, order_id) if row else None
+            if not event or event["action"] != "zpay_balance":
+                raise Conflict()
+            return row["out_trade_no"], row["amount_fen"], event["audit_id"]
+
+        with self.connection() as db:
+            before = eligible(db)
+        try:
+            if self.gateway.query_not_found(before[0]) is not True:
+                raise ValueError()
+        except ValueError:
+            raise PortalError(503, "temporarily_unavailable") from None
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if eligible(db) != before:
+                raise Conflict()
+            now = int(time.time())
+            db.execute("""UPDATE payment_intents SET state='creating',expires_at=?,next_query_at=?
+                          WHERE order_id=?""", (now + PAYMENT_LIFETIME_SECONDS, now + PAYMENT_RETRY_SECONDS, order_id))
+            self.audit(db, "owner", "zpay_retry", order_id)
+        self._precreate(order_id, client_ip)
+        return {"ok": True}
+
     def _precreate(self, order_id, client_ip=None):
-        # Intent is committed before network I/O. Never retry precreate, even on
-        # timeout or a process crash: only query the same stable merchant number.
+        # Never replay an ambiguous create. A confirmed balance refusal has
+        # a separate owner flow. Timeouts and crashes are query-only.
         with self.connection() as db:
             row = db.execute("SELECT i.*,o.service FROM payment_intents i JOIN orders o USING(order_id) WHERE order_id=?", (order_id,)).fetchone()
+        if not row or row["state"] != "creating":
+            return
+        if row["provider"] == "zpay":
+            from zpay_gateway import ZpayInsufficientBalance
         try:
             subject = "FrameAI " + row["service"] + " " + order_id[-8:]
             args = (row["out_trade_no"], row["amount_fen"], subject)
@@ -745,9 +807,11 @@ class Store:
                     re.fullmatch(r"https://qr\.alipay\.com/[A-Za-z0-9_-]{6,160}", url) or
                     (row["provider"] == "zpay" and re.fullmatch(r"https://zpayz\.cn/pay/[A-Za-z0-9/_-]{1,160}", url))):
                 raise ValueError("invalid gateway payment link")
-        except Exception:
+        except Exception as exc:
             with self.connection() as db:
-                db.execute("UPDATE payment_intents SET state='review' WHERE order_id=? AND state='creating'", (order_id,))
+                changed = db.execute("UPDATE payment_intents SET state='review' WHERE order_id=? AND state='creating'", (order_id,))
+                if changed.rowcount and row["provider"] == "zpay" and isinstance(exc, ZpayInsufficientBalance):
+                    self.audit(db, "zpay", "zpay_balance", order_id)
             return
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -761,6 +825,8 @@ class Store:
                     db.execute("UPDATE payment_intents SET state='review' WHERE order_id=?", (order_id,))
                 else:
                     db.execute("UPDATE payment_intents SET state='waiting' WHERE order_id=?", (order_id,))
+                    if row["provider"] == "zpay" and getattr(url, "qr", True) is False:
+                        self.audit(db, "zpay", "zpay_link", order_id)
 
     def accept_payment(self, result):
         if (not isinstance(result, dict) or set(result) != {"out_trade_no", "trade_no", "amount_fen"}
@@ -879,7 +945,7 @@ class Store:
         count = 0
         for row in rows:
             try:
-                result = self.gateway.query(row[0], timeout=16) if self.hosted else self.gateway.query(row[0])
+                result = self.gateway.query(row[0], timeout=16) if self.checkout_mode == "zpay" else self.gateway.query(row[0])
                 if result is not None:
                     if result.get("out_trade_no") != row[0]:
                         raise ValueError("query order mismatch")
@@ -1387,7 +1453,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def portal(self, value):
         route = self.path.removeprefix("/api/portal/")
-        if route not in ("session", "register", "login", "logout", "purchase", "orders", "status",
+        if route not in ("session", "register", "login", "logout", "purchase", "payment-code", "orders", "status",
                          "queue", "manage", "invite", "price", "offer", "claim", "contact", "consult", "resolve"):
             raise PortalError(404, "not_found")
         if not isinstance(value, dict):
@@ -1435,6 +1501,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if route == "claim":
             fields(value, ("orderId", "cdk"))
             return self.send_json(200, store.claim(user["user_id"], value["orderId"], value["cdk"]))
+        if route == "payment-code":
+            fields(value, ("orderId",))
+            self.server.rate_limit("payment-code:" + str(user["user_id"]), 4, 60)
+            ips = self.headers.get_all("X-FrameAI-Client-IP", [])
+            result = store.retry_code(value["orderId"], user["user_id"], ips[0] if len(ips) == 1 else None)
+            return self.send_json(200, result)
         if route == "purchase":
             fields(value, ("requestId", "service", "expectedPrice", "consent"), ("selection", "contactEmail"))
             selection = checked_selection(value.pop("selection")) if "selection" in value else None

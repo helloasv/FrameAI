@@ -2,6 +2,8 @@
 import hashlib
 import json
 import os
+import socket
+import ssl
 from pathlib import Path
 import tempfile
 import unittest
@@ -9,11 +11,15 @@ from unittest import mock
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from zpay_gateway import (ZpayGateway, BOUNDARY, GATEWAY, HOSTED_GATEWAY, MAX_BYTES,
-                          MAX_QUERY_TIMEOUT, NOTIFY_URL, RETURN_URL, TIMEOUT, _https_transport)
+                          CONNECT_TIMEOUT, CREATE_TIMEOUT, MAX_CONNECT_ATTEMPTS,
+                          MAX_QUERY_TIMEOUT, NOTIFY_URL, RETURN_URL, TIMEOUT,
+                          PaymentDestination, ZpayInsufficientBalance, _https_transport)
 
 ORDER = "12345678901234567890123456789012"
 CONFIG = {"environment": "production", "enable_production": True,
           "pid": "20260000000001", "key": "SyntheticTestSecretOnly1234567890"}
+ADDRESSES = [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("192.0.2.1", 443)),
+             (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("192.0.2.2", 443))]
 
 
 def signature(fields):
@@ -31,7 +37,7 @@ class ZpayGatewayTests(unittest.TestCase):
         self.gateway = ZpayGateway(CONFIG, transport=self.transport)
 
     def transport(self, url, body, *, timeout, max_bytes):
-        self.assertEqual(timeout, TIMEOUT)
+        self.assertEqual(timeout, TIMEOUT if body is None else CREATE_TIMEOUT)
         self.assertEqual(max_bytes, MAX_BYTES)
         self.calls.append((url, body))
         if body is None:
@@ -163,9 +169,50 @@ class ZpayGatewayTests(unittest.TestCase):
         for field, url in (("qrcode", "https://qr.alipay.com/synthetic_QR123"),
                            ("payurl", "https://zpayz.cn/pay/alipay/fixture_123/")):
             self.created = {"code": 1, field: url}
-            self.assertEqual(self.gateway.precreate(ORDER, 1234, "合成商品", "192.0.2.1"), url)
+            destination = self.gateway.precreate(ORDER, 1234, "合成商品", "192.0.2.1")
+            self.assertEqual(destination, url)
+            self.assertIsInstance(destination, PaymentDestination)
+            self.assertIs(destination.qr, field == "qrcode")
         self.assertEqual(self.gateway.app_id, CONFIG["pid"])
         self.assertEqual(self.gateway.seller_id, CONFIG["pid"])
+
+    def test_qrcode_preferred_and_malformed_qrcode_never_falls_back_to_payurl(self):
+        self.created = {"code": 1, "qrcode": "https://qr.alipay.com/abcdef", "payurl": "https://zpayz.cn/pay/fixture"}
+        result = self.gateway.precreate(ORDER, 1234, "fixture", "192.0.2.1")
+        self.assertEqual(result, self.created["qrcode"])
+        self.assertIs(result.qr, True)
+        for value in (None, "", False, [], "https://evil.invalid/fixture"):
+            self.created["qrcode"] = value
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                self.gateway.precreate(ORDER, 1234, "fixture", "192.0.2.1")
+
+    def test_only_exact_create_balance_refusal_has_typed_error(self):
+        message = "账户余额不足，无法发起支付，请提前充值余额，抵扣手续费使用。"
+        for prefix in ("", "ZPAY", "zpay"):
+            response = {"code": 0, "msg": prefix + message}
+            for raw in (json.dumps(response).encode(), json.dumps(json.dumps(response)).encode()):
+                self.gateway._transport = lambda *a, **kw: raw
+                with self.assertRaises(ZpayInsufficientBalance) as error:
+                    self.gateway.precreate(ORDER, 1234, "fixture", "192.0.2.1")
+                self.assertEqual(str(error.exception), "ZPAY merchant balance insufficient")
+                with self.assertRaises(ValueError) as error:
+                    self.gateway.query(ORDER)
+                self.assertNotIsInstance(error.exception, ZpayInsufficientBalance)
+        base = {"code": 0, "msg": "ZPAY" + message}
+        invalid = [dict(base, code=code) for code in (True, False, "0", 0.0, 1, "error", -1)]
+        invalid += [dict(base, msg=msg) for msg in (message[:-1], " " + message, message + " ", "余额不足", None)]
+        invalid += [dict(base, **{key: value}) for key, value in
+                    (("qrcode", "https://qr.alipay.com/abcdef"), ("payurl", "https://zpayz.cn/pay/fixture"),
+                     ("status", "error"), ("pid", CONFIG["pid"]), ("success", False))]
+        for response in invalid:
+            self.gateway._transport = lambda *a, **kw: json.dumps(json.dumps(response)).encode()
+            with self.subTest(response=response):
+                try:
+                    self.gateway.precreate(ORDER, 1234, "fixture", "192.0.2.1")
+                except ValueError as error:
+                    self.assertNotIsInstance(error, ZpayInsufficientBalance)
+                else:
+                    self.fail("Invalid response accepted")
 
     def test_optional_cid_is_validated_and_signed_in_multipart(self):
         for cid in ("0", "12345678901234567890", "00123"):
@@ -257,9 +304,21 @@ class ZpayGatewayTests(unittest.TestCase):
             self.gateway._transport = lambda *a, **kw: json.dumps(response).encode()
             with self.subTest(response=response), self.assertRaises(ValueError):
                 self.gateway.query(ORDER)
+
+    def test_create_accepts_one_wrapper_and_preserves_identity_validation(self):
         self.gateway._transport = lambda *a, **kw: json.dumps(json.dumps(self.created)).encode()
-        with self.assertRaises(ValueError):
-            self.gateway.precreate(ORDER, 1234, "fixture", "192.0.2.1")
+        self.assertEqual(self.gateway.precreate(ORDER, 1234, "fixture", "192.0.2.1"),
+                         self.created["qrcode"])
+        for changes in ({"pid": "other"}, {"out_trade_no": "22345678901234567890123456789012"},
+                        {"type": "wxpay"}, {"money": "12.35"}, {"code": True}):
+            response = dict(self.created, **changes)
+            self.gateway._transport = lambda *a, **kw: json.dumps(json.dumps(response)).encode()
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                self.gateway.precreate(ORDER, 1234, "fixture", "192.0.2.1")
+        for response in (json.dumps(json.dumps(self.created)), "[]", "null", '"junk"'):
+            self.gateway._transport = lambda *a, **kw: json.dumps(response).encode()
+            with self.subTest(response=response), self.assertRaises(ValueError):
+                self.gateway.precreate(ORDER, 1234, "fixture", "192.0.2.1")
 
     def test_duplicate_response_fields_rejected_at_each_json_level(self):
         for response in ('{"code":1,"code":"1"}', '{"code":1,"extra":{"x":1,"x":2}}'):
@@ -340,7 +399,8 @@ class ZpayGatewayTests(unittest.TestCase):
         self.assertFalse(self.calls)
 
     def test_transport_fixed_origin_redirects_deadline_and_size(self):
-        with mock.patch("zpay_gateway.http.client.HTTPSConnection") as connection:
+        with mock.patch("zpay_gateway.socket.getaddrinfo", return_value=ADDRESSES), \
+                mock.patch("zpay_gateway.http.client.HTTPSConnection") as connection:
             for url, body in (("https://evil.invalid/mapi.php", b'x'),
                               ("https://zpayz.cn.evil/api.php?act=order", None),
                               ("https://zpayz.cn/api.php?act=refund", None)):
@@ -354,13 +414,136 @@ class ZpayGatewayTests(unittest.TestCase):
             connection.return_value.request.assert_called_once()
             connection.return_value.close.assert_called_once()
             response.status = 200
-            with mock.patch("zpay_gateway.time.monotonic", side_effect=[0, 1, 5]):
+            with mock.patch("zpay_gateway.time.monotonic", side_effect=[0, 0, 1, 2, 5]):
                 with self.assertRaisesRegex(ValueError, "timed out"):
                     _https_transport(GATEWAY, b'x', timeout=4, max_bytes=100)
             response.read1.assert_not_called()
             response.read1.return_value = b'x' * 101
             with self.assertRaises(ValueError):
                 _https_transport(GATEWAY, b'x', timeout=4, max_bytes=100)
+
+
+class ZpayTransportTests(unittest.TestCase):
+    def setUp(self):
+        dns = mock.patch("zpay_gateway.socket.getaddrinfo", return_value=ADDRESSES)
+        self.dns = dns.start()
+        self.addCleanup(dns.stop)
+
+    def test_retries_only_failed_tls_connect_with_shared_deadline(self):
+        first, second, third = mock.Mock(), mock.Mock(), mock.Mock()
+        first.connect.side_effect = TimeoutError("synthetic handshake timeout")
+        second.connect.side_effect = ssl.SSLError("synthetic handshake failure")
+        third.getresponse.return_value.status = 200
+        third.getresponse.return_value.read1.side_effect = [b'{}', b'']
+        with mock.patch("zpay_gateway.ssl.create_default_context") as context, \
+                mock.patch("zpay_gateway.http.client.HTTPSConnection", side_effect=[first, second, third]) as factory, \
+                mock.patch("zpay_gateway.time.monotonic", side_effect=[0, 0, 8, 16, 23, 24, 24, 24]):
+            self.assertEqual(_https_transport(GATEWAY, b'fixture', timeout=25, max_bytes=100), b'{}')
+        self.assertEqual(factory.call_count, MAX_CONNECT_ATTEMPTS)
+        for call in factory.call_args_list:
+            self.assertEqual(call.args, ("zpayz.cn",))
+            self.assertEqual(call.kwargs, {"timeout": CONNECT_TIMEOUT, "context": context.return_value})
+        first.request.assert_not_called()
+        second.request.assert_not_called()
+        third.request.assert_called_once()
+        self.assertEqual(third.sock.settimeout.call_args_list, [mock.call(2), mock.call(1), mock.call(1), mock.call(1)])
+        for connection in (first, second, third):
+            connection.close.assert_called_once()
+
+    def test_connect_deadline_exhaustion_never_posts(self):
+        connection = mock.Mock()
+        connection.connect.side_effect = TimeoutError("synthetic")
+        with mock.patch("zpay_gateway.http.client.HTTPSConnection", return_value=connection) as factory, \
+                mock.patch("zpay_gateway.time.monotonic", side_effect=[0, 0, 4]):
+            with self.assertRaisesRegex(ValueError, "timed out"):
+                _https_transport(GATEWAY, b'fixture', timeout=4, max_bytes=100)
+        factory.assert_called_once()
+        self.assertEqual(factory.call_args.kwargs["timeout"], 4)
+        connection.request.assert_not_called()
+        connection.close.assert_called_once()
+        connection.reset_mock()
+        connection.connect.side_effect = None
+        with mock.patch("zpay_gateway.http.client.HTTPSConnection", return_value=connection), \
+                mock.patch("zpay_gateway.time.monotonic", side_effect=[0, 0, 25]):
+            with self.assertRaisesRegex(ValueError, "timed out"):
+                _https_transport(GATEWAY, b'fixture', timeout=25, max_bytes=100)
+        connection.request.assert_not_called()
+        connection.close.assert_called_once()
+
+    def test_never_replays_post_on_send_response_or_read_failure(self):
+        for stage in ("request", "getresponse", "read1"):
+            connection = mock.Mock()
+            response = connection.getresponse.return_value
+            response.status = 200
+            target = response.read1 if stage == "read1" else getattr(connection, stage)
+            target.side_effect = TimeoutError("synthetic ambiguous request")
+            with self.subTest(stage=stage), \
+                    mock.patch("zpay_gateway.http.client.HTTPSConnection", return_value=connection) as factory:
+                with self.assertRaisesRegex(ValueError, "transport failed"):
+                    _https_transport(GATEWAY, b'fixture', timeout=25, max_bytes=100)
+            factory.assert_called_once()
+            connection.connect.assert_called_once()
+            connection.request.assert_called_once()
+            connection.close.assert_called_once()
+
+    def test_handshake_attempts_bounded_and_certificate_failure_not_retried(self):
+        for error, expected in ((ssl.SSLError("synthetic"), MAX_CONNECT_ATTEMPTS),
+                                (ssl.SSLCertVerificationError("synthetic"), 1)):
+            connections = [mock.Mock() for _ in range(expected)]
+            for connection in connections:
+                connection.connect.side_effect = error
+            with self.subTest(error=type(error)), \
+                    mock.patch("zpay_gateway.http.client.HTTPSConnection", side_effect=connections) as factory:
+                with self.assertRaisesRegex(ValueError, "transport failed"):
+                    _https_transport(GATEWAY, b'fixture', timeout=25, max_bytes=100)
+            self.assertEqual(factory.call_count, expected)
+            for connection in connections:
+                connection.request.assert_not_called()
+                connection.close.assert_called_once()
+
+    def test_resolved_addresses_rotate_and_verified_tls_keeps_hostname(self):
+        # Real HTTPSConnection.connect, synthetic TCP/TLS and response only.
+        first, second, secured = mock.Mock(), mock.Mock(), mock.Mock()
+        context = mock.Mock()
+        context.wrap_socket.side_effect = [ssl.SSLError("synthetic"), secured]
+        response = mock.Mock(status=200)
+        response.read1.side_effect = [b'{}', b'']
+        with mock.patch("zpay_gateway.socket.socket", side_effect=[first, second]) as sockets, \
+                mock.patch("zpay_gateway.ssl.create_default_context", return_value=context), \
+                mock.patch("zpay_gateway.http.client.HTTPSConnection.request") as request, \
+                mock.patch("zpay_gateway.http.client.HTTPSConnection.getresponse", return_value=response):
+            self.assertEqual(_https_transport(GATEWAY, b'fixture', timeout=25, max_bytes=100), b'{}')
+        self.dns.assert_called_once_with("zpayz.cn", 443, type=socket.SOCK_STREAM)
+        self.assertEqual(sockets.call_count, 2)
+        first.connect.assert_called_once_with(("192.0.2.1", 443))
+        second.connect.assert_called_once_with(("192.0.2.2", 443))
+        self.assertEqual(context.wrap_socket.call_args_list,
+                         [mock.call(first, server_hostname="zpayz.cn"),
+                          mock.call(second, server_hostname="zpayz.cn")])
+        request.assert_called_once()
+        first.close.assert_called_once()
+        secured.close.assert_called_once()
+
+    def test_tcp_time_is_subtracted_from_tls_budget(self):
+        raw_socket, secured = mock.Mock(), mock.Mock()
+        context = mock.Mock()
+        context.wrap_socket.return_value = secured
+        response = mock.Mock(status=200)
+        response.read1.return_value = b''
+        with mock.patch("zpay_gateway.socket.socket", return_value=raw_socket), \
+                mock.patch("zpay_gateway.ssl.create_default_context", return_value=context), \
+                mock.patch("zpay_gateway.http.client.HTTPSConnection.request"), \
+                mock.patch("zpay_gateway.http.client.HTTPSConnection.getresponse", return_value=response), \
+                mock.patch("zpay_gateway.time.monotonic", side_effect=[0, 0, 6, 7, 7, 7]):
+            self.assertEqual(_https_transport(GATEWAY, b'fixture', timeout=25, max_bytes=100), b'')
+        self.assertEqual(raw_socket.settimeout.call_args_list, [mock.call(8), mock.call(2)])
+
+    def test_dns_elapsed_budget_prevents_connect_or_request(self):
+        with mock.patch("zpay_gateway.http.client.HTTPSConnection") as factory, \
+                mock.patch("zpay_gateway.time.monotonic", side_effect=[0, 26]):
+            with self.assertRaisesRegex(ValueError, "timed out"):
+                _https_transport(GATEWAY, b'fixture', timeout=25, max_bytes=100)
+        factory.assert_not_called()
 
 
 if __name__ == "__main__":

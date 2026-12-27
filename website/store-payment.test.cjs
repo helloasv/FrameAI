@@ -54,7 +54,7 @@ async function fixture(t, mode = "alipay", extra = {}, offer = { fee: 6, minutes
   win.clearTimeout = (key) => timers.delete(key);
   win.open = (...args) => opened.push(args);
   win.fetch = async (url, options) => {
-    calls.push({ url, headers: options.headers, body: options.body && JSON.parse(options.body) });
+    calls.push({ url, options, timeouts: [...timers.values()].map(({ ms }) => ms), headers: options.headers, body: options.body && JSON.parse(options.body) });
     if (state.fail && url.endsWith("/status")) throw Error("offline");
     let body;
     if (url === "/api/catalog")
@@ -75,7 +75,11 @@ async function fixture(t, mode = "alipay", extra = {}, offer = { fee: 6, minutes
     else if (url.endsWith("/claim")) {
       state.status = { ...state.status, fulfillment: { ...state.status.fulfillment, claimState: "claimed", claimedAt: Math.floor(Date.now() / 1000) } };
       body = { ok: true };
+    } else if (url.endsWith("/payment-code")) {
+      if (state.paymentCodeHandler) await state.paymentCodeHandler();
+      body = { ok: true };
     } else if (url.endsWith("/purchase")) {
+      if (state.purchaseHandler) await state.purchaseHandler();
       if (state.purchaseFail) throw Error("offline");
       if (state.purchaseError)
         return { ok: false, status: 400, json: async () => ({ error: state.purchaseError }) };
@@ -200,6 +204,25 @@ async function submitPurchase(f) {
   form.dispatchEvent(new f.win.Event("submit", { bubbles: true, cancelable: true }));
   await tick(); await tick();
 }
+
+test("purchase uses a 40 second timeout and keeps standby visible without duplicate submission", async (t) => {
+  const f = await fixture(t, "zpay", {}, offer);
+  await openDetail(f);
+  await f.click('[data-region="US"]');
+  await f.click('[data-go="buy"]');
+  let release;
+  f.state.purchaseHandler = () => new Promise(resolve => { release = resolve; });
+  await submitPurchase(f);
+  assert.match(f.text(), /正在创建订单并获取付款码/);
+  assert.equal(f.doc.querySelector("#purchase button").disabled, true);
+  const request = f.calls.find(c => c.url.endsWith("/purchase"));
+  assert.ok(request.timeouts.includes(40000));
+  await submitPurchase(f);
+  assert.equal(f.calls.filter(c => c.url.endsWith("/purchase")).length, 1);
+  release();
+  await tick(); await tick();
+  assert.ok(f.doc.querySelector('[data-go="pay"]'));
+});
 test("first checkout can bind a missing email and retry a lost receipt without changing order identity", async (t) => {
   const f = await fixture(t, "zpay", {}, offer, "");
   await openDetail(f);
@@ -553,14 +576,103 @@ test("default fulfillment omits region copy while historical named non-ChatGPT o
 });
 
 const hostedUrl = "https://ai.thelinkfx.com/api/zpay/pay/" + "a1".repeat(24);
-test("hosted cashier accepts only exact ZPAY waiting URLs and QR destinations", async (t) => {
+test("ZPAY payurl is button-only even on a QR host, while legacy QR remains supported", async (t) => {
+  for (const paymentUrl of ["https://qr.alipay.com/SYNTHETIC_123", "https://zpayz.cn/pay/SYNTHETIC_123"]) {
+    const f = await fixture(t, "zpay", { paymentMode: "zpay", paymentUrl, paymentDisplay: "link" });
+    await f.click("[data-order]");
+    assert.equal(f.doc.querySelector("#qr"), null);
+    assert.ok(f.doc.querySelector('[data-go="pay"]'));
+    f.state.status = { ...f.state.status, paymentDisplay: "qr" };
+    await f.click('[data-go="refresh"]');
+    assert.equal(f.doc.querySelector("#qr").textContent, "Synthetic QR");
+    f.state.status = { ...f.state.status, paymentDisplay: undefined };
+    await f.click('[data-go="refresh"]');
+    assert.equal(f.doc.querySelector("#qr").textContent, "Synthetic QR");
+  }
+});
+
+const unavailable = { paymentMode: "zpay", paymentState: "review", paymentIssue: "unavailable", paymentUrl: null, canRequestQr: true };
+test("owner can request a payment code once, waits visibly, and reads status after success", async (t) => {
+  const f = await fixture(t, "zpay", unavailable);
+  await f.click("[data-order]");
+  assert.match(f.text(), /暂时无法获取付款码/);
+  assert.match(f.text(), /已保留原单，请稍后重试或联系客服，无需重新下单/);
+  assert.doesNotMatch(f.text(), /待人工查账/);
+  let release;
+  f.state.paymentCodeHandler = () => new Promise(resolve => { release = resolve; });
+  const button = f.doc.querySelector('[data-go="payment-code"]');
+  button.click();
+  await tick();
+  assert.match(f.text(), /正在生成付款码/);
+  assert.equal(f.doc.querySelector('[data-go="payment-code"]'), null);
+  button.click();
+  await tick();
+  const posts = f.calls.filter(c => c.url.endsWith("/payment-code"));
+  assert.equal(posts.length, 1);
+  assert.deepEqual(posts[0].body, { orderId: id });
+  assert.equal(posts[0].options.credentials, "same-origin");
+  assert.equal(posts[0].options.method, "POST");
+  assert.ok(posts[0].timeouts.includes(65000));
+  f.state.status = { ...f.state.status, paymentState: "waiting", paymentIssue: null, canRequestQr: false, paymentDisplay: "qr", paymentUrl: "https://qr.alipay.com/SYNTHETIC_123" };
+  release();
+  await tick();
+  await tick();
+  assert.equal(f.doc.querySelector("#qr").textContent, "Synthetic QR");
+  assert.equal(f.doc.querySelector('[data-go="payment-code"]'), null);
+  assert.ok(f.calls.at(-1).url.endsWith("/status"));
+});
+
+test("failed code requests still reread status and never auto retry", async (t) => {
+  const f = await fixture(t, "zpay", unavailable);
+  await f.click("[data-order]");
+  f.state.paymentCodeHandler = () => { throw Error("offline"); };
+  await f.click('[data-go="payment-code"]');
+  assert.ok(f.calls.at(-1).url.endsWith("/status"));
+  assert.equal(f.calls.filter(c => c.url.endsWith("/payment-code")).length, 1);
+  assert.match(f.text(), /暂时无法获取付款码/);
+  f.state.fail = true;
+  await f.click('[data-go="refresh"]');
+  assert.equal(f.doc.querySelector('[data-go="payment-code"]'), null);
+  assert.match(f.text(), /暂时无法读取付款状态/);
+});
+
+test("retry is withdrawn when reread finds paid or no longer eligible, or fails", async (t) => {
+  for (const change of [{ stage: "paid", paymentState: "paid" }, { canRequestQr: false }, { paymentIssue: undefined }, { paymentState: "creating" }, { fail: true }]) {
+    const f = await fixture(t, "zpay", unavailable);
+    await f.click("[data-order]");
+    if (change.fail) f.state.fail = true;
+    else f.state.status = { ...f.state.status, ...change };
+    await f.click('[data-go="payment-code"]');
+    assert.equal(f.calls.filter(c => c.url.endsWith("/payment-code")).length, 0);
+    assert.equal(f.doc.querySelector('[data-go="payment-code"]'), null);
+  }
+});
+
+test("unavailable status without explicit owner permission never offers retry", async (t) => {
+  const f = await fixture(t, "zpay", { ...unavailable, canRequestQr: undefined });
+  await f.click("[data-order]");
+  assert.equal(f.doc.querySelector('[data-go="payment-code"]'), null);
+  f.win.history.replaceState(null, "", "/#legacy");
+  f.win.dispatchEvent(new f.win.PopStateEvent("popstate"));
+  await tick();
+  f.state.status.canRequestQr = true;
+  const form = f.doc.querySelector("#legacy");
+  form.elements.namedItem("orderId").value = id;
+  form.elements.namedItem("email").value = "buyer@example.invalid";
+  form.dispatchEvent(new f.win.Event("submit", { bubbles: true, cancelable: true }));
+  await tick();
+  await tick();
+  assert.equal(f.doc.querySelector('[data-go="payment-code"]'), null);
+});
+
+test("hosted cashier accepts exact owner URLs but never encodes them as QR", async (t) => {
   const { validStatus } = await shared;
   const { renderPaymentQR } = await import("data:text/javascript;base64," + Buffer.from(read("order-qr.js")).toString("base64"));
   const f = await fixture(t, "zpay", { paymentMode: "zpay", paymentUrl: hostedUrl });
   assert.equal(validStatus(f.state.status, id), true);
   const node = f.doc.createElement("div");
-  renderPaymentQR(node, hostedUrl, "zpay");
-  assert.ok(node.querySelector("svg"));
+  assert.throws(() => renderPaymentQR(node, hostedUrl, "zpay"), /Unsupported/);
+  assert.equal(node.children.length, 0);
   const invalid = [hostedUrl + "\n", hostedUrl + "\r\n", hostedUrl + "?x=1", hostedUrl + "#x", hostedUrl + "/", hostedUrl.replace("a1", "A1"), hostedUrl.slice(0, -1), hostedUrl + "a", hostedUrl.replace("https:", "http:"), hostedUrl.replace("ai.thelinkfx.com", "ai.thelinkfx.com.evil.invalid"), hostedUrl.replace("/api/", "/other/"), hostedUrl.replace("/pay/", "/pay/%61")];
   for (const paymentUrl of invalid) {
     assert.equal(validStatus({ ...f.state.status, paymentUrl }, id), false, paymentUrl);
@@ -575,9 +687,10 @@ test("hosted cashier accepts only exact ZPAY waiting URLs and QR destinations", 
 test("owner hosted cashier rechecks before navigating and withdraws rejected or expired URLs", async (t) => {
   const f = await fixture(t, "zpay", { paymentMode: "zpay", paymentUrl: hostedUrl });
   await f.click("[data-order]");
-  assert.match(f.text(), /支付宝扫码付款/);
+  assert.match(f.text(), /ZPAY 支付宝/);
   assert.equal(f.doc.querySelector('[data-go="pay"]').textContent, "打开支付宝收银台");
-  assert.equal(f.doc.querySelector("#qr").textContent, "Synthetic QR");
+  assert.equal(f.doc.querySelector("#qr"), null);
+  assert.ok(f.doc.querySelector('[data-go="pay"]'));
   const before = f.calls.filter(c => c.url.endsWith("/status")).length;
   await f.click('[data-go="pay"]');
   assert.equal(f.calls.filter(c => c.url.endsWith("/status")).length, before + 1);
@@ -608,7 +721,8 @@ test("hosted cashier transient read failures hide payment, retry and restore wai
   assert.ok([...f.timers.values()].some(({ ms }) => ms === 5000));
   f.state.fail = false;
   await f.click('[data-go="refresh"]');
-  assert.equal(f.doc.querySelector("#qr").textContent, "Synthetic QR");
+  assert.equal(f.doc.querySelector("#qr"), null);
+  assert.ok(f.doc.querySelector('[data-go="pay"]'));
   f.state.status = { ...f.state.status, paymentUrl: hostedUrl + "?evil=1" };
   await f.click('[data-go="pay"]');
   assert.equal(f.navigations.length, 0);

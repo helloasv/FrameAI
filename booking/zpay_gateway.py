@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import re
+import socket
 import ssl
 import time
 from urllib.parse import parse_qsl, urlencode, urlsplit
@@ -24,11 +25,26 @@ NOTIFY_URL = "https://ai.thelinkfx.com/api/zpay/notify"
 RETURN_URL = "https://ai.thelinkfx.com/api/zpay/return"
 MAX_BYTES = 65536
 TIMEOUT = 4.0
+CREATE_TIMEOUT = 25.0
+CONNECT_TIMEOUT = 8.0
+MAX_CONNECT_ATTEMPTS = 3
 MAX_QUERY_TIMEOUT = 16.0
 BOUNDARY = "FrameAIZpayMultipartBoundary4f9d371b8a62"
 _ORDER = re.compile(r"[1-9][0-9]{31}\Z")
 _TRADE = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
 _QR = re.compile(r"https://(?:qr\.alipay\.com/[A-Za-z0-9_-]{6,160}|zpayz\.cn/pay/[A-Za-z0-9/_-]{1,160})\Z")
+_BALANCE_MSG = re.compile(r"(?:ZPAY)?账户余额不足，无法发起支付，请提前充值余额，抵扣手续费使用。\Z", re.IGNORECASE)
+
+
+class ZpayInsufficientBalance(ValueError):
+    """The gateway explicitly refused creation due to merchant balance."""
+
+
+class PaymentDestination(str):
+    def __new__(cls, value, *, qr):
+        result = super().__new__(cls, value)
+        result.qr = qr
+        return result
 
 
 def _https_transport(url, body, *, timeout, max_bytes):
@@ -45,9 +61,60 @@ def _https_transport(url, body, *, timeout, max_bytes):
             raise ValueError("Invalid payment query")
     elif url != GATEWAY or not isinstance(body, bytes):
         raise ValueError("Invalid payment gateway")
-    connection = http.client.HTTPSConnection("zpayz.cn", timeout=timeout, context=ssl.create_default_context())
     deadline = time.monotonic() + timeout
+    context = ssl.create_default_context()
+    connection = None
     try:
+        addresses = list(dict.fromkeys(socket.getaddrinfo(
+            "zpayz.cn", 443, type=socket.SOCK_STREAM)))
+        if not addresses:
+            raise OSError("No gateway addresses")
+        # Retry only TLS establishment: after request() starts, the gateway may
+        # have created an order even when sending or reading raises an error.
+        for attempt in range(MAX_CONNECT_ATTEMPTS):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise ValueError("Payment gateway timed out")
+            connect_deadline = deadline - remaining + min(CONNECT_TIMEOUT, remaining)
+            connection = http.client.HTTPSConnection(
+                "zpayz.cn", timeout=min(CONNECT_TIMEOUT, remaining), context=context)
+            family, socktype, protocol, _, address = addresses[attempt % len(addresses)]
+
+            def connect_address(unused_host, timeout, source_address=None):
+                # Only the TCP destination rotates; HTTPSConnection retains the
+                # hostname for SNI and verification by the default SSL context.
+                sock = socket.socket(family, socktype, protocol)
+                try:
+                    sock.settimeout(timeout)
+                    if source_address:
+                        sock.bind(source_address)
+                    sock.connect(address)
+                    tls_remaining = connect_deadline - time.monotonic()
+                    if tls_remaining <= 0:
+                        raise TimeoutError("Payment gateway connect timed out")
+                    sock.settimeout(tls_remaining)
+                    return sock
+                except BaseException:
+                    sock.close()
+                    raise
+
+            connection._create_connection = connect_address
+            try:
+                connection.connect()
+                break
+            except ssl.SSLCertVerificationError:
+                raise
+            except (OSError, http.client.HTTPException):
+                connection.close()
+                connection = None
+                if attempt == MAX_CONNECT_ATTEMPTS - 1:
+                    raise
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise ValueError("Payment gateway timed out")
+        active_socket = connection.sock
+        if active_socket is not None:
+            active_socket.settimeout(remaining)
         headers = {"Accept": "application/json"}
         if body is not None:
             headers["Content-Type"] = "multipart/form-data; boundary=" + BOUNDARY
@@ -79,7 +146,8 @@ def _https_transport(url, body, *, timeout, max_bytes):
     except (OSError, http.client.HTTPException):
         raise ValueError("Payment gateway transport failed") from None
     finally:
-        connection.close()
+        if connection is not None:
+            connection.close()
 
 
 class ZpayGateway:
@@ -133,7 +201,7 @@ class ZpayGateway:
         if not isinstance(order, str) or not _ORDER.fullmatch(order):
             raise ValueError("Invalid merchant order number")
 
-    def _request(self, url, body, *, unwrap_query=False, timeout=TIMEOUT, codes=(1,)):
+    def _request(self, url, body, *, timeout=TIMEOUT, codes=(1,)):
         try:
             raw = self._transport(url, body, timeout=timeout, max_bytes=MAX_BYTES)
         except Exception:
@@ -143,10 +211,15 @@ class ZpayGateway:
             raise ValueError("Invalid payment gateway response")
         try:
             result = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique)
-            if unwrap_query and isinstance(result, str):
+            if isinstance(result, str):
                 result = json.loads(result, object_pairs_hook=_unique)
         except (UnicodeError, ValueError, RecursionError):
             raise ValueError("Invalid payment gateway response") from None
+        if (url == GATEWAY and body is not None and isinstance(result, dict)
+                and set(result) == {"code", "msg"} and type(result["code"]) is int
+                and result["code"] == 0 and isinstance(result["msg"], str)
+                and _BALANCE_MSG.fullmatch(result["msg"])):
+            raise ZpayInsufficientBalance("ZPAY merchant balance insufficient")
         if not isinstance(result, dict) or not self._flag(result.get("code"), codes):
             raise ValueError("ZPAY request failed")
         if "pid" in result:
@@ -199,17 +272,18 @@ class ZpayGateway:
         fields["sign"] = self._sign(fields)
         body = b"".join((f'--{BOUNDARY}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n').encode("utf-8")
                         for key, value in fields.items()) + f"--{BOUNDARY}--\r\n".encode("ascii")
-        result = self._request(GATEWAY, body)
+        result = self._request(GATEWAY, body, timeout=CREATE_TIMEOUT)
         if "out_trade_no" in result and result["out_trade_no"] != out_trade_no:
             raise ValueError("Payment order mismatch")
         if "money" in result and _amount(result["money"]) != amount_fen:
             raise ValueError("Payment amount mismatch")
         if "type" in result and result["type"] != "alipay":
             raise ValueError("Payment type mismatch")
-        qr = result.get("qrcode") or result.get("payurl")
+        is_qr = "qrcode" in result
+        qr = result.get("qrcode") if is_qr else result.get("payurl")
         if not isinstance(qr, str) or not _QR.fullmatch(qr):
             raise ValueError("Invalid ZPAY QR URL")
-        return qr
+        return PaymentDestination(qr, qr=is_qr)
 
     def _settled(self, result):
         if any(result.get(key) not in (None, "", "0", "0.00", 0) for key in (
@@ -231,7 +305,7 @@ class ZpayGateway:
             raise ValueError("Invalid payment query timeout")
         result = self._request(QUERY_GATEWAY + "?" + urlencode({"act": "order", "pid": self.pid,
                                "key": self._key, "out_trade_no": out_trade_no}), None,
-                               unwrap_query=True, timeout=timeout)
+                               timeout=timeout)
         if result.get("out_trade_no") != out_trade_no:
             raise ValueError("Payment order mismatch")
         self._merchant(result.get("pid"))
@@ -247,7 +321,7 @@ class ZpayGateway:
         self._order(out_trade_no)
         result = self._request(QUERY_GATEWAY + "?" + urlencode({"act": "order", "pid": self.pid,
                                "key": self._key, "out_trade_no": out_trade_no}), None,
-                               unwrap_query=True, timeout=MAX_QUERY_TIMEOUT, codes=(0,))
+                               timeout=MAX_QUERY_TIMEOUT, codes=(0,))
         if (set(result) != {"code", "msg"} or type(result["code"]) is not int
                 or result["code"] != 0 or result["msg"] != "订单编号不存在"):
             raise ValueError("Ambiguous ZPAY absent-order response")

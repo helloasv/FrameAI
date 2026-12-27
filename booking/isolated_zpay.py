@@ -28,6 +28,9 @@ pid = "9999900001"
 key = secrets.token_hex(24)
 transactions = {}
 hosted = "--hosted" in sys.argv
+balance = "--balance" in sys.argv
+failed_order = None
+balance_query = False
 
 
 def sign(fields):
@@ -37,6 +40,7 @@ def sign(fields):
 
 
 def fake_transport(url, body, *, timeout, max_bytes):
+    global failed_order, balance_query
     if body is not None:
         assert not hosted, "Hosted checkout must not issue a mapi payment request"
         assert url == GATEWAY
@@ -54,12 +58,22 @@ def fake_transport(url, body, *, timeout, max_bytes):
         assert "@" not in fields["name"]
         no = fields["out_trade_no"]
         assert no not in transactions
+        if balance and failed_order is None:
+            failed_order = (no, fields["money"])
+            return json.dumps(json.dumps({"code": 0, "msg": "ZPAY账户余额不足，无法发起支付，请提前充值余额，抵扣手续费使用。"})).encode()
+        if failed_order and not transactions:
+            assert balance_query and no == failed_order[0] and fields["money"] == failed_order[1]
         transactions[no] = dict(trade_no=secrets.token_hex(12), out_trade_no=no, money=fields["money"],
                                 pid=pid, type="alipay", status=0)
-        return json.dumps({"code": 1, "payurl": "https://zpayz.cn/pay/alipay/fixture_" + no + "/"}).encode()
+        return json.dumps(json.dumps({"code": 1, "qrcode": "https://qr.alipay.com/fixture_" + no,
+                                     "payurl": "https://zpayz.cn/pay/alipay/fixture_" + no + "/"})).encode()
     assert url.partition("?")[0] == QUERY_GATEWAY
     params = dict(urllib.parse.parse_qsl(url.partition("?")[2]))
     assert params["pid"] == pid and params["key"] == key and params["act"] == "order"
+    if failed_order and params["out_trade_no"] == failed_order[0] and params["out_trade_no"] not in transactions:
+        assert not balance_query, "Balance recovery queries absence exactly once"
+        balance_query = True
+        return json.dumps(json.dumps({"code": 0, "msg": "订单编号不存在"})).encode()
     # Also exercise the wrapped response and string statuses returned by some channels.
     data = dict(transactions[params["out_trade_no"]], code="1")
     data["status"] = str(data["status"])

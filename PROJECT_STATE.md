@@ -13,7 +13,7 @@
 
 确认页将输入框放在「联系邮箱」行。修改店铺脚本或样式后，用 `node website/version-assets.cjs` 更新入口引用，连同资源一起发布。入口页每次重新验证缓存。复核商品直达链接加载的脚本和样式版本，并以无邮箱模拟账号测试输入与下单。
 
-ZPAY 可配置 `FRAMEAI_ZPAY_CHECKOUT=hosted`。按[托管收银台发布步骤](booking/ZPAY.md)部署支付入口和返回路径，保持原回调、数据库、商户绑定及未决订单。验证网页付款码和按钮、失效码、回调核账和客服提醒。QR 和共享模块的版本号随入口脚本一并更新。
+ZPAY 使用 `FRAMEAI_ZPAY_CHECKOUT=mapi` 获取平台付款码。按[部署步骤](booking/ZPAY.md)更新代理超时、受信来源地址及原单取码接口。托管链接仅展示按钮，保留原回调、数据库、商户绑定及未决订单。模拟余额不足、同单重取、扫码内容、回调核账和客服提醒。二维码和共享模块的版本号随入口脚本一并更新。
 
 ## Windows x64 命令行构建
 
@@ -31,6 +31,7 @@ node website/alipay.integration.cjs
 node website/zpay.integration.cjs
 node website/zpay.integration.cjs --legacy-owner
 node website/zpay.integration.cjs --hosted --legacy-owner
+node website/zpay.integration.cjs --balance --legacy-owner
 node --test website/admin.test.cjs website/store-payment.test.cjs
 node website/portal.integration.cjs
 python -m unittest discover -s booking -p "test_*.py" -v

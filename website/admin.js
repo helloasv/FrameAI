@@ -44,6 +44,7 @@ const hasRegionalPrices = (item) => item.id.startsWith("chatgpt-");
 const purposes = { open: "开通", upgrade: "升级", renew: "续费" };
 const automatic = (o) => ["alipay", "zpay"].includes(o.paymentMode);
 const provider = (o) => (o.paymentMode === "zpay" ? "ZPAY 支付宝" : "支付宝");
+const balanceNotice = "ZPAY 商户手续费余额不足，请在 ZPAY 后台补足余额，再让顾客在原单重新获取付款码，无需重下单。";
 const breakdown = (price, fee) =>
   `${price - fee} + ${fee} = ${price} 元（含服务费）`;
 const regionLabel = (region) =>
@@ -716,7 +717,9 @@ export function mountAdmin(root, options = {}) {
                 : ""),
         ),
       );
-      if (o.paymentState === "review")
+      if (o.paymentMode === "zpay" && o.paymentIssue === "balance")
+        status.append(el("div", balanceNotice, "support"));
+      else if (o.paymentState === "review")
         status.append(el("div", "支付待查账", "support"));
       if (o.supportRequested)
         status.append(el("div", "请求人工客服", "support"));
@@ -887,7 +890,9 @@ export function mountAdmin(root, options = {}) {
     if (automatic(o)) {
       const merchantOrder = o.merchantOrder || (o.paymentMode === "alipay" ? o.orderId.replaceAll("-", "") : "待核对");
       dl.append(el("dt", "商户单号"), el("dd", merchantOrder));
-      if (o.paymentState === "review")
+      if (o.paymentMode === "zpay" && o.paymentIssue === "balance")
+        detail.querySelector(".note").textContent = balanceNotice;
+      else if (o.paymentState === "review")
         detail.querySelector(".note").textContent =
           "付款码已停用或收款状态待核对。请用原商户单号查账。不要重复发码、重新收款或提前交付。";
       if (

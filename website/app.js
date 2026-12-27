@@ -50,6 +50,9 @@ export function validStatus(body, id) {
   return body && body.orderId === id && orderIdPattern.test(body.orderId) && (titles.has(body.service) || body.service === 'registration-help') &&
     (body.price === null || (Number.isSafeInteger(body.price) && body.price >= 1 && body.price <= 100000)) &&
     Object.hasOwn(stages, body.stage) && typeof body.supportRequested === 'boolean' &&
+    (body.paymentDisplay === undefined || ['qr', 'link'].includes(body.paymentDisplay)) &&
+    (body.paymentIssue === undefined || body.paymentIssue === null || ['unavailable', 'balance'].includes(body.paymentIssue)) &&
+    (body.canRequestQr === undefined || typeof body.canRequestQr === 'boolean') &&
     (body.paymentUrl === null || (body.stage === 'awaiting_payment' && body.price !== null && typeof body.paymentUrl === 'string' && (paymentPattern.test(body.paymentUrl) || (body.paymentMode === 'zpay' && /^https:\/\/zpayz\.cn\/pay\/[A-Za-z0-9\/_-]{1,160}(?![\s\S])/.test(body.paymentUrl)) || (body.paymentMode === 'zpay' && body.paymentState === 'waiting' && /^https:\/\/ai\.thelinkfx\.com\/api\/zpay\/pay\/[a-f0-9]{48}(?![\s\S])/.test(body.paymentUrl))))) &&
     (body.fulfillment === undefined || (body.fulfillment &&
     (body.fulfillment.autoSubmit === undefined || (body.fulfillment.autoSubmit === true &&
@@ -212,14 +215,14 @@ export function mountShop(root, api) {
     get('.ms-order-summary').textContent = titles.get(body.service) + ' · 1 份 · 订单金额：' + (body.price === null ? '待人工报价' : priceText(body.price));
     get('.ms-order-stage').textContent = stages[body.stage][0];
     get('.ms-order-next').textContent = stages[body.stage][1];
-    const payable = body.stage === 'awaiting_payment';
+    const payable = body.stage === 'awaiting_payment' && !body.paymentUrl?.startsWith('https://ai.thelinkfx.com/api/zpay/pay/');
     get('.ms-pay').hidden = !(payable && body.paymentUrl);
     get('.ms-report').hidden = !payable;
     get('.ms-payment-note').hidden = !payable;
     get('.ms-payment-note').textContent = body.paymentUrl ? '本单金额 ' + priceText(body.price) + '。进入支付宝后请核对收款商户和准确金额；不符请停止并请求客服。' : '本单尚未配置有效的商户付款链接，请请求客服，勿向其他链接付款。';
     clearQR();
-    if (payable && body.paymentUrl) {
-      void import('./order-qr.js?v=eba7f96aa48b').then(({renderPaymentQR}) => {
+    if (payable && body.paymentUrl && !(body.paymentMode === 'zpay' && body.paymentDisplay === 'link')) {
+      void import('./order-qr.js?v=0b1a26121f59').then(({renderPaymentQR}) => {
         if (dead || orderStatus !== body || !ordersModal.open) return;
         renderPaymentQR(get('.ms-payment-qr'), body.paymentUrl);
         get('.ms-payment-qr').hidden = false;
