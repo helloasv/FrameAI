@@ -206,7 +206,7 @@ class ProgressTests(StoreFixture, unittest.TestCase):
 
     def test_v2_failed_migration_rolls_back_and_concurrent_retry_is_safe(self):
         with self.store.connection() as db:
-            for table in ('portal_consultations', 'portal_order_owners', 'portal_sessions', 'portal_invites', 'portal_users', 'portal_contact', 'portal_audit'):
+            for table in ('payment_intents', 'portal_consultations', 'portal_order_owners', 'portal_sessions', 'portal_invites', 'portal_users', 'portal_contact', 'portal_audit'):
                 db.execute('DROP TABLE ' + table)
             db.execute('DROP TABLE order_progress')
             db.execute('PRAGMA user_version=2')
@@ -228,7 +228,7 @@ class ProgressTests(StoreFixture, unittest.TestCase):
 
     def test_v2_migration_preserves_every_order_column_catalog_and_legacy_stages(self):
         with self.store.connection() as db:
-            for table in ('portal_consultations', 'portal_order_owners', 'portal_sessions', 'portal_invites', 'portal_users', 'portal_contact', 'portal_audit'):
+            for table in ('payment_intents', 'portal_consultations', 'portal_order_owners', 'portal_sessions', 'portal_invites', 'portal_users', 'portal_contact', 'portal_audit'):
                 db.execute('DROP TABLE ' + table)
             db.execute('DROP TABLE order_progress')
             db.execute('PRAGMA user_version=2')
@@ -254,7 +254,7 @@ class ProgressTests(StoreFixture, unittest.TestCase):
         self.assertIsNone(self.store.show(self.order_id)['payment_url'])
         self.store.mutate(self.order_id, 'confirmed')
         with self.store.connection() as db:
-            for table in ('portal_consultations', 'portal_order_owners', 'portal_sessions', 'portal_invites', 'portal_users', 'portal_contact', 'portal_audit'):
+            for table in ('payment_intents', 'portal_consultations', 'portal_order_owners', 'portal_sessions', 'portal_invites', 'portal_users', 'portal_contact', 'portal_audit'):
                 db.execute('DROP TABLE ' + table)
             db.execute('DROP TABLE order_progress')
             db.execute("UPDATE orders SET status='done'")

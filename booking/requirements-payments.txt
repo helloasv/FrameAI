@@ -1,0 +1,2 @@
+# Install into a dedicated service or test environment when enabling Alipay.
+cryptography==49.0.0

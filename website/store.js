@@ -110,6 +110,7 @@ let sku = titles.has(selected) ? selected : "chatgpt-plus";
 let user = null,
   contact = {},
   consultation = null,
+  checkoutMode = "manual",
   prices = new Map();
 let page = "",
   resume = "catalog",
@@ -183,6 +184,7 @@ function message(e) {
 function applySession(data) {
   sessionReady = true;
   user = data.user;
+  checkoutMode = data.checkoutMode === "alipay" ? "alipay" : "manual";
   contact = data.contact || {};
   consultation = data.consultation || null;
   identity.innerHTML = user
@@ -206,7 +208,8 @@ function frame(content, focus = true) {
     document.documentElement.scrollTop = 0;
   }
 }
-const steps = `<section class="process"><div><span>01</span><b>选好套餐</b><p>查看价格、时长和申请条件。</p></div><div><span>02</span><b>确认后付款</b><p>客服核对资格，再提供本单支付宝入口。</p></div><div><span>03</span><b>在原账号验收</b><p>随时查进度，办理后回到对应平台核对。</p></div></section>`;
+const steps = () =>
+  `<section class="process"><div><span>01</span><b>选好套餐</b><p>查看价格、时长和申请条件。</p></div><div><span>02</span><b>确认后付款</b><p>${checkoutMode === "alipay" ? "符合条件的有价订单自动生成支付宝付款码。" : "客服核对资格，再提供本单支付宝入口。"}</p></div><div><span>03</span><b>在原账号验收</b><p>随时查进度，办理后回到对应平台核对。</p></div></section>`;
 function home() {
   return `<section class="hero">
     <div class="pitch"><span class="eyebrow"><span class="dot"></span> FRAMEAI　/　会员商店</span>
@@ -215,7 +218,7 @@ function home() {
       <div class="actions">${act("catalog", "浏览全部商品　→", "btn")}${act("contact", "咨询客服", "outline")}</div>
     </div>
     <div class="showcase" aria-label="会员精选">${features.map((id, i) => `<a href="?service=${id}#catalog" class="pass ${cat(id)}" data-item="${id}"><span class="pass-icon">${icon(id)}</span><span><strong>${titles.get(id)}</strong><small>${intent(id)} · ${unit(id)}</small></span><b>${money(prices.get(id))}</b><span>↗</span></a>`).join("")}</div>
-  </section>${steps}
+  </section>${steps()}
   <div class="strip"><img src="/logo.svg" width="40" height="40" alt=""><div><strong>FrameAI 桌面端</strong><p>免费开源，一处管理常用 AI 工具与用量。</p></div><a class="link" href="downloads/FrameAI-CC-4.0.62-win-x64.zip" download>下载 Windows 版 ↓</a></div>`;
 }
 function catalog() {
@@ -248,7 +251,7 @@ function detail() {
       ${guide ? "" : `<p>没有账号？${external(site, "前往官方注册")}　这里不出售成品账号或共享账号。</p>`}
       <h3>交付内容</h3><p>${guide ? "人工确认时间后通过联系邮箱安排指导。实际操作由你完成。" : credits ? "为已有账号办理一次 250 点加购，不含订阅或 API 余额。" : `本人账号的 ${titles.get(sku)} 会员办理一次，期限 1 个月。不含 API 余额、第三方账号或兑换码。`}</p>
       <p>${guide ? "" : `档位名称为本站商品标识，实际权益和额度以适用的${external(plans, "平台方案")}为准。`}${deliveryGuide(sku)}</p>
-      <h3>多久能办好？</h3><p>客服会在收款前确认能否办理、预计时间和售后条件。现阶段由人工核销与办理，不承诺即时到账。无法确认时请勿付款。</p>
+      <h3>多久能办好？</h3><p>${checkoutMode === "alipay" ? "符合条件的有价订单提交后自动出码、到账后自动核销并提醒客服充值。询价及旧订单按原人工流程办理。充值由客服人工完成，不承诺即时到账；账号资格、权益或售后条件不明确时，请先咨询再付款。" : "客服会在收款前确认能否办理、预计时间和售后条件。现阶段由人工核销与办理，不承诺即时到账。无法确认时请勿付款。"}</p>
       <h3>如果没有到账</h3><p>在“我的订单”请求客服，保留订单号和商户付款记录。工作人员核对后处理补办或退款问题。请勿重复付款。</p>
     </section></article>
     <aside class="paper checkout"><span class="kicker">本单合计</span><div class="price">${money(price)} <small>/ ${unit(sku)}</small></div>
@@ -275,8 +278,8 @@ function accountForm(register) {
 function confirmPage() {
   return `<section class="paper narrow">${act("detail", "‹　商品详情")}<h1>确认订单</h1>
   <div class="line">${icon(sku)}<strong>${titles.get(sku)}</strong><b>${money(prices.get(sku))}</b></div>
-  <dl><dt>内容</dt><dd>${intent(sku)} · ${unit(sku)}</dd><dt>联系邮箱</dt><dd>${esc(user.email)}</dd><dt>付款</dt><dd>人工确认后，支付宝支付</dd></dl>
-  <p>提交后可在“我的订单”查看。此时不会扣款。付款前请与客服确认适用条件、收款商户和交付时间。</p>
+  <dl><dt>内容</dt><dd>${intent(sku)} · ${unit(sku)}</dd><dt>联系邮箱</dt><dd>${esc(user.email)}</dd><dt>付款</dt><dd>${checkoutMode === "alipay" && prices.get(sku) !== null ? "自动生成本单支付宝付款码" : "人工确认后，支付宝支付"}</dd></dl>
+  <p>提交后可在“我的订单”查看，此时不会扣款。${checkoutMode === "alipay" ? "有价新订单自动出码，支付成功自动核销并通知客服人工充值，无需上报。请先核对本人账号资格、商品权益、售后条件及预计办理时间；不确定时先咨询。询价和旧单仍需人工确认。" : "付款前请与客服确认适用条件、收款商户和交付时间。"}</p>
   <form id="purchase" method="post"><label class="check"><input type="checkbox" name="consent" required>我已核对商品与价格，了解人工办理方式及售后流程，同意为本次服务保留订单信息 30 天。</label>
   <button class="btn wide">${prices.get(sku) === null ? "申请报价" : "提交订单"}　→</button></form></section>`;
 }
@@ -303,7 +306,7 @@ function assistance() {
 function help() {
   return `<article class="paper narrow"><h1>购买与售后</h1>
     <h3>我没有账号怎么办？</h3><p>FrameAI 账号用来查单。会员需要你另有符合条件的本人平台账号，商品详情提供官方入口。本站不售卖成品账号。</p>
-    <h3>付款后在哪里充值？</h3><p>这些套餐由客服人工办理。返回订单点“我已付款，申请核对”，等待核销并跟进进度。订单号只用于定位订单，无需拿去兑换，也无需另找充值网站。</p>
+    <h3>付款后在哪里充值？</h3><p>这些套餐由客服人工办理。${checkoutMode === "alipay" ? "自动收款订单支付后无需上报，到账自动核销并提醒客服充值。保留订单页等待进度；二维码失效或异常时请求客服查账，不要重复付款。旧订单与人工订单仍按订单内提示申请核对。" : "返回订单点“我已付款，申请核对”，等待核销并跟进进度。"}订单号只用于定位订单，无需拿去兑换，也无需另找充值网站。</p>
     <h3>我应该什么时候付款？</h3><p>先确认商品、实际权益、办理时间与退改条件。仅在本单出现支付宝入口后，核对商户和金额再支付。如果商户、金额或商品不符，请停止付款并请求客服。</p>
     <h3>如果未到账或需要退款？</h3><p>从订单页请求人工客服，保留支付记录，等待核对。取消订单并不会自动退款。请勿重复付款，或向客服提供第三方登录信息。</p>
     <div class="actions">${act("orders", "查看我的订单", "btn")}${act("contact", "联系客服")}</div></article>`;
@@ -332,7 +335,7 @@ function orders(items) {
                 item,
               ) => `<button class="history-row ${cat(item.service)}" data-order="${esc(item.orderId)}">
       <span class="tile">${icon(item.service)}</span><span><b>${esc(titles.get(item.service))}</b><small>${moment(item.createdAt)}　·　尾号 ${esc(item.orderId.slice(-6))}</small></span>
-      <span>${money(item.price)}</span><span class="badge">${esc(stages[item.stage]?.[0])}</span><span>›</span>
+      <span>${money(item.price)}</span><span class="badge">${esc(item.paymentMode === "alipay" && item.stage === "paid" ? "已收款 · 待充值" : stages[item.stage]?.[0])}</span><span>›</span>
     </button>`,
             )
             .join("")
@@ -341,8 +344,33 @@ function orders(items) {
 }
 function renderProgress(data, auto) {
   const { stage, service, price, paymentUrl, supportRequested } = data;
-  const pay = paymentUrl && stage === "awaiting_payment";
-  const [label, description] = stages[stage];
+  const automatic = data.paymentMode === "alipay";
+  const pay =
+    paymentUrl &&
+    stage === "awaiting_payment" &&
+    (!automatic || data.paymentState === "waiting");
+  let [label, description] = stages[stage];
+  if (automatic) {
+    if (stage === "paid")
+      [label, description] = [
+        "已收款 · 待充值",
+        "收款已自动核销，已提醒客服人工充值，请等待办理。无需上报或另找兑换页面。",
+      ];
+    else if (["pending", "awaiting_payment"].includes(stage)) {
+      [label, description] =
+        data.paymentState === "creating"
+          ? ["正在生成付款码", "请稍候，本页会自动刷新。请勿重复下单或付款。"]
+          : data.paymentState === "waiting"
+            ? [
+                "等待支付宝付款",
+                "核对商户、商品和金额后支付；支付后可返回“我的订单”，系统将自动核销并通知客服充值，无需上报。",
+              ]
+            : [
+                "收款待人工查账",
+                "付款码暂不可用或已失效。请请求客服核对；如已付款，请勿重复付款。",
+              ];
+    }
+  }
   const route = [
     "pending",
     "awaiting_payment",
@@ -359,8 +387,8 @@ function renderProgress(data, auto) {
       <div class="line">${icon(service)}<strong>${titles.get(service)}</strong><b>${money(price)}</b></div>
       <h1>${label}</h1><p>${description}</p>
       ${progress < 0 ? "" : `<ol class="progress">${["提交", "付款", "核对", "到账", "办理", "完成"].map((name, i) => `<li class="${i <= progress ? "on" : ""}" ${i === progress ? 'aria-current="step"' : ""}>${name}</li>`).join("")}</ol>`}
-      ${stage === "pending" ? '<div class="callout">客服确认可办理后，本页会出现专属支付宝付款按钮和二维码。现在无需付款。</div>' : ""}
-      ${pay ? `<section class="pay"><div id="qr"></div><div><b>支付宝 · ${money(price)}</b><p>核准商户和金额后支付，随后返回本页。未付款请勿上报。</p>${act("pay", "进入支付宝付款 ↗", "btn")}${act("reported", "我已付款，申请核对", "outline")}</div></section>` : ""}
+      ${stage === "pending" && !automatic ? '<div class="callout">客服确认可办理后，本页会出现专属支付宝付款按钮和二维码。现在无需付款。</div>' : ""}
+      ${pay ? `<section class="pay"><div id="qr"></div><div><b>支付宝 · ${money(price)}</b><p>${automatic ? "核准商户和金额后支付，返回本页等待自动核销与客服人工充值，无需上报。二维码失效或异常时请求客服查账，切勿重复付款。" : "核准商户和金额后支付，随后返回本页。未付款请勿上报。"}</p>${act("pay", "进入支付宝付款 ↗", "btn")}${automatic ? "" : act("reported", "我已付款，申请核对", "outline")}</div></section>` : ""}
       ${["paid", "processing", "done"].includes(stage) ? `<div class="callout">${deliveryGuide(service)} ${cat(service) !== "guide" ? external(site, "前往对应平台") : ""}</div>` : ""}
       <p class="hint">本单人工办理。无需另找兑换页面或输入 CDK。订单状态由工作人员更新，请以实际权益为准。</p>
       <div class="serial">${data.orderId} ${copy(data.orderId, "复制单号")}</div>
@@ -389,11 +417,17 @@ function resetProgress() {
 }
 function schedule() {
   clearTimeout(timer);
-  timer = window.setTimeout(() => {
-    if (page !== "status") return;
-    if (!document.hidden && !busy) void progress("read", true).catch(failed);
-    else schedule();
-  }, 30000);
+  timer = window.setTimeout(
+    () => {
+      if (page !== "status") return;
+      if (!document.hidden && !busy) void progress("read", true).catch(failed);
+      else schedule();
+    },
+    last?.paymentMode === "alipay" &&
+      ["creating", "waiting"].includes(last.paymentState)
+      ? 5000
+      : 30000,
+  );
 }
 async function progress(action, auto = false) {
   const key = ++epoch;
@@ -490,6 +524,11 @@ function restore() {
   );
 }
 function failed(e) {
+  if (page === "status" && last?.paymentMode === "alipay") {
+    const data = { ...last, paymentUrl: null, paymentState: "review" };
+    last = data;
+    renderProgress(data, true);
+  }
   if (e.status === 401 && user) {
     applySession({ user: null, contact });
     draft = null;
@@ -618,9 +657,21 @@ async function click(node) {
     return navigate("home", true);
   }
   if (go === "pay" && last?.paymentUrl && validStatus(last, orderId)) {
-    window.open(last.paymentUrl, "_blank", "noopener,noreferrer");
+    // Re-read before opening so an expired/review code is never reused.
+    if (last.paymentMode === "alipay") await progress("read", true);
+    if (
+      !last?.paymentUrl ||
+      last.stage !== "awaiting_payment" ||
+      (last.paymentMode === "alipay" && last.paymentState !== "waiting")
+    )
+      return;
+    // Verification can outlast browser popup activation. The back link is the
+    // authenticated order list, never a URL with an email or payment token.
+    if (last.paymentMode === "alipay") window.location.assign(last.paymentUrl);
+    else window.open(last.paymentUrl, "_blank", "noopener,noreferrer");
     return;
   }
+  if (go === "reported" && last?.paymentMode === "alipay") return;
   if (go === "support" || go === "reported" || go === "refresh")
     return progress(go === "refresh" ? "read" : go);
   if (go === "catalog" || go === "detail") {

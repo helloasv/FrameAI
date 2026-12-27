@@ -25,7 +25,11 @@ SERVICE_IDS = (
 )
 GUIDANCE_IDS = {"install", "setup"}
 SERVICES = {service: (service, {"install": 29, "setup": 59}.get(service)) for service in SERVICE_IDS}
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
+PAYMENT_RETRY_SECONDS = 60
+PAYMENT_LIFETIME_SECONDS = 900
+PAYMENT_RECONCILE_SECONDS = 86400
+MAX_NOTIFY_BODY = 32768
 MAX_BODY = 1024
 RETENTION_SECONDS = 30 * 86400
 SESSION_SECONDS = 12 * 3600
@@ -155,7 +159,11 @@ def validate(raw):
 
 
 class Store:
-    def __init__(self, path):
+    def __init__(self, path, gateway=None):
+        if gateway is not None and gateway.mode != "alipay":
+            raise ValueError("unsupported gateway")
+        self.gateway = gateway
+        self.gateway_binding = token_digest(json.dumps([gateway.gateway, gateway.app_id, gateway.seller_id], separators=(",", ":"))) if gateway is not None else None
         self.consult_activity = {}
         self.path = Path(path).absolute()
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -212,30 +220,38 @@ class Store:
                 db.execute("""INSERT INTO order_progress(order_id,stage)
                     SELECT order_id, CASE status WHEN 'confirmed' THEN 'legacy_confirmed'
                     WHEN 'done' THEN 'legacy_done' ELSE status END FROM orders""")
-            db.execute("""CREATE TABLE portal_users (
-                user_id INTEGER PRIMARY KEY, username TEXT NOT NULL COLLATE NOCASE UNIQUE,
-                email TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('customer','staff','admin')),
-                password_hash TEXT NOT NULL, salt TEXT NOT NULL,
-                disabled INTEGER NOT NULL DEFAULT 0 CHECK(disabled IN (0,1)))""")
-            db.execute("""CREATE TABLE portal_sessions (
-                digest TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES portal_users(user_id) ON DELETE CASCADE,
-                expires_at INTEGER NOT NULL)""")
-            db.execute("""CREATE TABLE portal_invites (
-                digest TEXT PRIMARY KEY, role TEXT NOT NULL CHECK(role IN ('staff','admin')),
-                expires_at INTEGER NOT NULL)""")
-            db.execute("""CREATE TABLE portal_order_owners (
+            if version < 4:
+                db.execute("""CREATE TABLE portal_users (
+                    user_id INTEGER PRIMARY KEY, username TEXT NOT NULL COLLATE NOCASE UNIQUE,
+                    email TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('customer','staff','admin')),
+                    password_hash TEXT NOT NULL, salt TEXT NOT NULL,
+                    disabled INTEGER NOT NULL DEFAULT 0 CHECK(disabled IN (0,1)))""")
+                db.execute("""CREATE TABLE portal_sessions (
+                    digest TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES portal_users(user_id) ON DELETE CASCADE,
+                    expires_at INTEGER NOT NULL)""")
+                db.execute("""CREATE TABLE portal_invites (
+                    digest TEXT PRIMARY KEY, role TEXT NOT NULL CHECK(role IN ('staff','admin')),
+                    expires_at INTEGER NOT NULL)""")
+                db.execute("""CREATE TABLE portal_order_owners (
+                    order_id TEXT PRIMARY KEY REFERENCES orders(order_id) ON DELETE CASCADE,
+                    user_id INTEGER NOT NULL REFERENCES portal_users(user_id))""")
+                db.execute("CREATE INDEX portal_owner_user ON portal_order_owners(user_id)")
+                db.execute("CREATE TABLE portal_contact (id INTEGER PRIMARY KEY CHECK(id=1), wechat TEXT NOT NULL, email TEXT NOT NULL)")
+                db.execute("INSERT INTO portal_contact VALUES (1,'','')")
+                db.execute("""CREATE TABLE portal_audit (
+                    audit_id INTEGER PRIMARY KEY, action TEXT NOT NULL, created_at INTEGER NOT NULL,
+                    order_id TEXT, actor TEXT NOT NULL)""")
+                db.execute("""CREATE TABLE portal_consultations (
+                    id TEXT PRIMARY KEY, user_id INTEGER NOT NULL UNIQUE REFERENCES portal_users(user_id),
+                    service TEXT NOT NULL REFERENCES catalog(service), created_at INTEGER NOT NULL,
+                    resolved INTEGER NOT NULL DEFAULT 0 CHECK(resolved IN (0,1)))""")
+            db.execute("""CREATE TABLE payment_intents (
                 order_id TEXT PRIMARY KEY REFERENCES orders(order_id) ON DELETE CASCADE,
-                user_id INTEGER NOT NULL REFERENCES portal_users(user_id))""")
-            db.execute("CREATE INDEX portal_owner_user ON portal_order_owners(user_id)")
-            db.execute("CREATE TABLE portal_contact (id INTEGER PRIMARY KEY CHECK(id=1), wechat TEXT NOT NULL, email TEXT NOT NULL)")
-            db.execute("INSERT INTO portal_contact VALUES (1,'','')")
-            db.execute("""CREATE TABLE portal_audit (
-                audit_id INTEGER PRIMARY KEY, action TEXT NOT NULL, created_at INTEGER NOT NULL,
-                order_id TEXT, actor TEXT NOT NULL)""")
-            db.execute("""CREATE TABLE portal_consultations (
-                id TEXT PRIMARY KEY, user_id INTEGER NOT NULL UNIQUE REFERENCES portal_users(user_id),
-                service TEXT NOT NULL REFERENCES catalog(service), created_at INTEGER NOT NULL,
-                resolved INTEGER NOT NULL DEFAULT 0 CHECK(resolved IN (0,1)))""")
+                out_trade_no TEXT NOT NULL UNIQUE, gateway_binding TEXT NOT NULL,
+                amount_fen INTEGER NOT NULL CHECK(typeof(amount_fen)='integer' AND amount_fen>0),
+                state TEXT NOT NULL CHECK(state IN ('creating','waiting','review','paid')),
+                trade_no TEXT UNIQUE, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL,
+                next_query_at INTEGER NOT NULL, last_recheck_at INTEGER NOT NULL DEFAULT 0)""")
             db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
 
     def catalog(self):
@@ -261,7 +277,12 @@ class Store:
                 raise ValueError("quote requires a pending inquiry without a quote")
             db.execute("UPDATE orders SET price=?,updated_at=? WHERE order_id=?", (price, int(time.time()), order_id))
             self.audit(db, actor, "quote", order_id)
-            return self._admin(self._order(db, order_id))
+            automatic = self.gateway is not None and db.execute("SELECT 1 FROM portal_order_owners WHERE order_id=?", (order_id,)).fetchone() is not None
+            if automatic:
+                self._new_intent(db, order_id, price)
+        if automatic:
+            self._precreate(order_id)
+        return self.show(order_id)
 
     @contextlib.contextmanager
     def connection(self):
@@ -301,20 +322,148 @@ class Store:
             db.execute("INSERT INTO order_progress(order_id,stage) VALUES (?,'pending')", (order_id,))
             if owner is not None:
                 db.execute("INSERT INTO portal_order_owners VALUES (?,?)", (order_id, owner))
-            return {"orderId": order_id, "price": price, "status": "pending"}, True
+            if self.gateway is not None and owner is not None and price is not None:
+                self._new_intent(db, order_id, price)
+        if self.gateway is not None and owner is not None and price is not None:
+            self._precreate(order_id)
+        return {"orderId": order_id, "price": price, "status": "pending"}, True
+
+    def _new_intent(self, db, order_id, price):
+        now = int(time.time())
+        db.execute("INSERT INTO payment_intents(order_id,out_trade_no,gateway_binding,amount_fen,state,trade_no,created_at,expires_at,next_query_at) VALUES (?,?,?,?,'creating',NULL,?,?,?)",
+                   (order_id, order_id.replace("-", ""), self.gateway_binding, price * 100, now,
+                    now + PAYMENT_LIFETIME_SECONDS, now + PAYMENT_RETRY_SECONDS))
+
+    def _payment_fields(self, db, order_id):
+        row = db.execute("SELECT state,gateway_binding,expires_at FROM payment_intents WHERE order_id=?", (order_id,)).fetchone()
+        if row is None:
+            return {}
+        state = row["state"]
+        if state != "paid" and (row["gateway_binding"] != self.gateway_binding or row["expires_at"] <= int(time.time())):
+            state = "review"
+        return {"paymentMode": "alipay", "paymentState": state}
+
+    def _precreate(self, order_id):
+        # Intent is committed before network I/O. Never retry precreate, even on
+        # timeout or a process crash: only query the same stable merchant number.
+        with self.connection() as db:
+            row = db.execute("SELECT i.*,o.service FROM payment_intents i JOIN orders o USING(order_id) WHERE order_id=?", (order_id,)).fetchone()
+        try:
+            url = self.gateway.precreate(row["out_trade_no"], row["amount_fen"], "FrameAI " + row["service"] + " " + order_id[-8:])
+            if not isinstance(url, str) or not re.fullmatch(r"https://qr\.alipay\.com/[A-Za-z0-9_-]{6,160}", url):
+                raise ValueError("invalid gateway payment link")
+        except Exception:
+            with self.connection() as db:
+                db.execute("UPDATE payment_intents SET state='review' WHERE order_id=? AND state='creating'", (order_id,))
+            return
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            state = db.execute("SELECT state FROM payment_intents WHERE order_id=?", (order_id,)).fetchone()
+            if state is not None and state[0] == "creating":
+                # A malformed/reused provider URL must not strand an intent in
+                # creating. Preserve it for query reconciliation without reissue.
+                try:
+                    db.execute("UPDATE order_progress SET stage='awaiting_payment',payment_url=? WHERE order_id=?", (url, order_id))
+                except sqlite3.IntegrityError:
+                    db.execute("UPDATE payment_intents SET state='review' WHERE order_id=?", (order_id,))
+                else:
+                    db.execute("UPDATE payment_intents SET state='waiting' WHERE order_id=?", (order_id,))
+
+    def accept_payment(self, result):
+        if (not isinstance(result, dict) or set(result) != {"out_trade_no", "trade_no", "amount_fen"}
+                or not isinstance(result["out_trade_no"], str) or not isinstance(result["trade_no"], str)
+                or not result["trade_no"] or len(result["trade_no"]) > 128
+                or type(result["amount_fen"]) is not int):
+            raise ValueError("invalid verified payment")
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            intent = db.execute("SELECT * FROM payment_intents WHERE out_trade_no=?", (result["out_trade_no"],)).fetchone()
+            if (intent is None or intent["gateway_binding"] != self.gateway_binding
+                    or self.gateway is None or intent["amount_fen"] != result["amount_fen"]):
+                raise ValueError("payment mismatch")
+            order = self._order(db, intent["order_id"])
+            if order["price"] * 100 != result["amount_fen"]:
+                raise ValueError("order amount mismatch")
+            if intent["state"] == "paid":
+                if intent["trade_no"] != result["trade_no"]:
+                    raise ValueError("transaction mismatch")
+                return
+            if order["stage"] not in ("pending", "awaiting_payment"):
+                raise ValueError("invalid payment stage")
+            db.execute("UPDATE payment_intents SET state='paid',trade_no=? WHERE order_id=?", (result["trade_no"], intent["order_id"]))
+            db.execute("UPDATE order_progress SET stage='paid' WHERE order_id=?", (intent["order_id"],))
+            db.execute("UPDATE orders SET updated_at=? WHERE order_id=?", (int(time.time()), intent["order_id"]))
+            self.audit(db, "alipay", "payment_verified", intent["order_id"])
+
+    def recheck(self, order_id, actor):
+        # The staff action can recover an old uncertain payment but can never
+        # issue another charge or bypass the gateway's verified result.
+        if self.gateway is None:
+            raise ValueError("automatic gateway unavailable")
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            self._order(db, order_id)  # Enforce the same 30-day retention boundary.
+            intent = db.execute("SELECT * FROM payment_intents WHERE order_id=?", (order_id,)).fetchone()
+            if intent is None or intent["gateway_binding"] != self.gateway_binding or intent["state"] == "paid":
+                raise ValueError("payment cannot be rechecked")
+            now = int(time.time())
+            if intent["last_recheck_at"] > now - 30:
+                raise PortalError(429, "rate_limited")
+            # Reserve before I/O, including failures; concurrent staff requests
+            # therefore cannot multiply queries of the same merchant number.
+            db.execute("UPDATE payment_intents SET last_recheck_at=?,next_query_at=max(next_query_at,?) WHERE order_id=?",
+                       (now, now + PAYMENT_RETRY_SECONDS, order_id))
+            self.audit(db, actor, "payment_recheck", order_id)
+        try:
+            result = self.gateway.query(intent["out_trade_no"])
+        except Exception:
+            raise PortalError(503, "temporarily_unavailable") from None
+        if result is None:
+            return {"ok": True, "verified": False}
+        if not isinstance(result, dict) or result.get("out_trade_no") != intent["out_trade_no"]:
+            raise ValueError("query order mismatch")
+        self.accept_payment(result)
+        return {"ok": True, "verified": True}
+
+    def reconcile_once(self):
+        if self.gateway is None:
+            return 0
+        now = int(time.time())
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("UPDATE payment_intents SET state='review' WHERE state!='paid' AND expires_at<=?", (now,))
+            rows = db.execute("SELECT out_trade_no FROM payment_intents WHERE state!='paid' AND next_query_at<=? AND created_at>? AND gateway_binding=? ORDER BY next_query_at,created_at,order_id LIMIT 50", (now, now - PAYMENT_RECONCILE_SECONDS, self.gateway_binding)).fetchall()
+            db.executemany("UPDATE payment_intents SET next_query_at=? WHERE out_trade_no=?", [(now + PAYMENT_RETRY_SECONDS, row[0]) for row in rows])
+        count = 0
+        for row in rows:
+            try:
+                result = self.gateway.query(row[0])
+                if result is not None:
+                    if result.get("out_trade_no") != row[0]:
+                        raise ValueError("query order mismatch")
+                    self.accept_payment(result)
+                    count += 1
+            except Exception:
+                pass  # A transient query failure does not invalidate an unexpired QR.
+        return count
 
     def _order(self, db, order_id):
-        row = db.execute("""SELECT o.*,p.stage,p.payment_url,p.contact_kind,p.contact_value,p.support_requested
-            FROM orders o JOIN order_progress p USING(order_id)
+        row = db.execute("""SELECT o.*,p.stage,p.payment_url,p.contact_kind,p.contact_value,p.support_requested,
+            i.state AS _payment_state,i.gateway_binding AS _payment_binding,i.expires_at AS _payment_expires
+            FROM orders o JOIN order_progress p USING(order_id) LEFT JOIN payment_intents i USING(order_id)
             WHERE o.order_id=? AND o.created_at>?""",
             (order_id, int(time.time()) - RETENTION_SECONDS)).fetchone()
         if row is None:
             raise OrderNotFound()
         return row
 
-    @staticmethod
-    def _admin(row):
+    def _admin(self, row):
         result = dict(row)
+        state = result.pop("_payment_state")
+        result.pop("_payment_binding")
+        result.pop("_payment_expires")
+        if state is not None:
+            result["payment_url"] = None
         result["supportRequested"] = bool(result.pop("support_requested"))
         return result
 
@@ -326,8 +475,9 @@ class Store:
         filters = " AND (p.support_requested=1 OR p.stage IN ('pending','awaiting_payment','reported','paid','processing','legacy_confirmed'))" if queue else ""
         priority = "p.support_requested DESC,CASE WHEN p.stage='reported' THEN 0 WHEN p.stage='paid' THEN 1 ELSE 2 END," if queue else ""
         with self.connection() as db:
-            rows = db.execute("""SELECT o.*,p.stage,p.payment_url,p.contact_kind,p.contact_value,p.support_requested
-                FROM orders o JOIN order_progress p USING(order_id) WHERE o.created_at>?""" + filters +
+            rows = db.execute("""SELECT o.*,p.stage,p.payment_url,p.contact_kind,p.contact_value,p.support_requested,
+                i.state AS _payment_state,i.gateway_binding AS _payment_binding,i.expires_at AS _payment_expires
+                FROM orders o JOIN order_progress p USING(order_id) LEFT JOIN payment_intents i USING(order_id) WHERE o.created_at>?""" + filters +
                 " ORDER BY " + priority + "o.created_at DESC,o.order_id LIMIT ?",
                 (int(time.time()) - RETENTION_SECONDS, max(1, min(limit, 1000)))).fetchall()
             return [self._admin(row) for row in rows]
@@ -343,16 +493,24 @@ class Store:
             if value["action"] == "support":
                 db.execute("UPDATE order_progress SET support_requested=1 WHERE order_id=?", (row["order_id"],))
             elif value["action"] == "reported":
+                if self._payment_fields(db, row["order_id"]):
+                    raise Conflict()
                 if row["stage"] == "awaiting_payment":
                     db.execute("UPDATE order_progress SET stage='reported' WHERE order_id=?", (row["order_id"],))
                 elif row["stage"] != "reported":
                     raise Conflict()
             row = self._order(db, value["orderId"])
-            return {"orderId": row["order_id"], "service": row["service"], "price": row["price"],
+            result = {"orderId": row["order_id"], "service": row["service"], "price": row["price"],
                 "stage": row["stage"],
                 "paymentUrl": row["payment_url"] if row["stage"] == "awaiting_payment" else None,
                 "contact": self.order_contact(db, row),
                 "supportRequested": bool(row["support_requested"])}
+            payment = self._payment_fields(db, row["order_id"])
+            if payment and payment["paymentState"] != "waiting":
+                result["paymentUrl"] = None
+            if owner is not None:
+                result.update(payment)
+            return result
 
     def mutate(self, order_id, action, amount=None, value=None, actor=None):
         if action in ("paylink", "paid", "reopen") and (amount is None or not valid_price(amount)):
@@ -368,6 +526,8 @@ class Store:
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             row = self._order(db, order_id)
+            if self._payment_fields(db, order_id) and action not in ("contact", "resolve", "confirmed", "done"):
+                raise ValueError("automatic payment cannot be manually overridden")
             stage = row["stage"]
             target, status = stage, row["status"]
             if action in ("paylink", "paid", "reopen") and row["price"] != amount:
@@ -555,6 +715,7 @@ class Store:
                 item["supportRequested"] = bool(item["supportRequested"])
                 if user_id is not None:
                     del item["email"]
+                item.update(self._payment_fields(db, item["orderId"]))
                 items.append(item)
         return items
 
@@ -659,7 +820,39 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except sqlite3.Error:
             self.send_json(503, {"ok": False})
 
+    def payment_notify(self):
+        def reply(code, message):
+            body = message.encode("ascii")
+            self.send_response(code)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+        store = self.server.store
+        if store.gateway is None:
+            return reply(404, "fail")
+        types = self.headers.get_all("Content-Type", [])
+        lengths = self.headers.get_all("Content-Length", [])
+        if (len(types) != 1 or not re.fullmatch(r"application/x-www-form-urlencoded(?:\s*;\s*charset\s*=\s*utf-8)?", types[0].strip(), re.IGNORECASE)
+                or "Transfer-Encoding" in self.headers or len(lengths) != 1
+                or not re.fullmatch(r"[0-9]{1,6}", lengths[0]) or not 0 < int(lengths[0]) <= MAX_NOTIFY_BODY):
+            return reply(400, "fail")
+        try:
+            raw = self.rfile.read(int(lengths[0]))
+            if len(raw) != int(lengths[0]):
+                raise ValueError("short body")
+            result = store.gateway.parse_notify(raw)
+            if result is None:
+                raise ValueError("not a successful payment")
+            store.accept_payment(result)
+        except Exception:
+            return reply(400, "fail")
+        return reply(200, "success")
+
     def do_POST(self):
+        if self.path == "/api/alipay/notify":
+            return self.payment_notify()
         portal = self.path.startswith("/api/portal/")
         if not portal and self.path not in ("/api/bookings", "/api/order-status"):
             return self.send_json(404, {"error": "not_found"})
@@ -743,7 +936,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             user = store.user(new_token)
             consultation = store.consultation(user["user_id"])
             del user["user_id"]
-            return self.send_json(200, {"user": user, "contact": store.contact(), "consultation": consultation}, new_token)
+            return self.send_json(200, {"user": user, "contact": store.contact(), "consultation": consultation, "checkoutMode": "alipay" if store.gateway is not None else "manual"}, new_token)
         if route in ("session", "logout"):
             fields(value, ())
             if route == "logout":
@@ -752,7 +945,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             consultation = store.consultation(user["user_id"]) if user else None
             if user:
                 del user["user_id"]
-            return self.send_json(200, {"user": user, "contact": store.contact(), "consultation": consultation}, "" if route == "logout" else None)
+            return self.send_json(200, {"user": user, "contact": store.contact(), "consultation": consultation, "checkoutMode": "alipay" if store.gateway is not None else "manual"}, "" if route == "logout" else None)
         if user is None:
             raise PortalError(401, "authentication_required")
         if route in ("queue", "manage", "invite", "price", "contact", "resolve"):
@@ -796,13 +989,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif route == "manage":
             fields(value, ("orderId", "action"), ("amount", "value"))
             action = value["action"]
-            if not isinstance(action, str) or action not in ("quote", "paylink", "paid", "reopen", "confirmed", "done", "cancelled", "resolve"):
+            if not isinstance(action, str) or action not in ("quote", "paylink", "paid", "reopen", "confirmed", "done", "cancelled", "resolve", "recheck"):
                 raise PortalError(400, "invalid_action")
             if not isinstance(value["orderId"], str):
                 raise PortalError(400, "invalid_request")
             allowed = {"orderId", "action"} | ({"amount", "value"} if action == "paylink" else {"amount"} if action in ("quote", "paid", "reopen") else set())
             if set(value) != allowed:
                 raise PortalError(400, "invalid_fields")
+            if action == "recheck":
+                return self.send_json(200, store.recheck(value["orderId"], user["username"]))
             try:
                 if action == "quote":
                     store.quote(value["orderId"], value["amount"], user["username"])
@@ -894,10 +1089,35 @@ def main(argv=None):
     elif args.command != "serve":
         require_admin()
     cli_actor = "cli:" + str(os.geteuid()) if os.name == "posix" else "cli"
-    store = Store(os.environ.get("FRAMEAI_DB", DEFAULT_DB))
+    gateway = None
+    if args.command == "serve" and os.environ.get("FRAMEAI_ALIPAY_CONFIG"):
+        from alipay_gateway import AlipayGateway, GATEWAYS
+        gateway = AlipayGateway.from_file(os.environ["FRAMEAI_ALIPAY_CONFIG"])
+        db_path = os.environ.get("FRAMEAI_DB", DEFAULT_DB)
+        if gateway.gateway == GATEWAYS["sandbox"] and (
+                not os.environ.get("FRAMEAI_DB") or Path(db_path).resolve() == Path(DEFAULT_DB).resolve()):
+            raise ValueError("sandbox payments require an explicit isolated database")
+    store = Store(os.environ.get("FRAMEAI_DB", DEFAULT_DB), gateway=gateway)
     if args.command == "serve":
-        with BookingServer(store, args.port) as server:
-            server.serve_forever()
+        stop = threading.Event()
+        def reconcile():
+            while not stop.is_set():
+                try:
+                    store.reconcile_once()
+                except Exception:
+                    pass  # Retry on the next bounded interval; never log payment data.
+                stop.wait(PAYMENT_RETRY_SECONDS)
+        worker = None
+        if gateway is not None:
+            worker = threading.Thread(target=reconcile, daemon=True)
+            worker.start()
+        try:
+            with BookingServer(store, args.port) as server:
+                server.serve_forever()
+        finally:
+            stop.set()
+            if worker is not None:
+                worker.join(timeout=5)
         return
     if args.command == "prices":
         print(json.dumps(store.catalog(), ensure_ascii=False))

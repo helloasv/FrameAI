@@ -48,7 +48,7 @@ class PortalHttpTests(HttpFixture, unittest.TestCase):
         return headers['Set-Cookie'].split(';')[0].split('=', 1)[1]
 
     def test_session_cookie_login_logout_expiry_and_disabled(self):
-        self.assertEqual(self.call('session')[1], {'user': None, 'contact': {'wechat': '', 'email': ''}, 'consultation': None})
+        self.assertEqual(self.call('session')[1], {'user': None, 'contact': {'wechat': '', 'email': ''}, 'consultation': None, 'checkoutMode': 'manual'})
         token = self.account('customer1')
         _, _, headers = self.call('login', {'username': 'CUSTOMER1', 'password': PASSWORD}, token)
         cookie = headers['Set-Cookie']
@@ -312,7 +312,7 @@ class PortalStoreTests(StoreFixture, unittest.TestCase):
         self.store.mutate(receipt['orderId'], 'contact', value=('wechat', 'Support_123'))
         with self.store.connection() as db:
             before = {table: [tuple(row) for row in db.execute('SELECT * FROM ' + table)] for table in ('orders', 'catalog', 'order_progress')}
-            for table in ('portal_consultations', 'portal_order_owners', 'portal_sessions', 'portal_invites', 'portal_users', 'portal_contact', 'portal_audit'):
+            for table in ('payment_intents', 'portal_consultations', 'portal_order_owners', 'portal_sessions', 'portal_invites', 'portal_users', 'portal_contact', 'portal_audit'):
                 db.execute('DROP TABLE ' + table)
             db.execute('PRAGMA user_version=3')
             db.execute('CREATE TABLE portal_users(sentinel TEXT)')
@@ -324,7 +324,7 @@ class PortalStoreTests(StoreFixture, unittest.TestCase):
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
             list(pool.map(lambda _: booking.Store(self.path), range(4)))
         with self.store.connection() as db:
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 4)
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], booking.SCHEMA_VERSION)
             for table, rows in before.items():
                 self.assertEqual([tuple(row) for row in db.execute('SELECT * FROM ' + table)], rows)
             self.assertEqual(db.execute('PRAGMA integrity_check').fetchone()[0], 'ok')
