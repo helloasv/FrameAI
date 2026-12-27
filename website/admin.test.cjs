@@ -166,17 +166,9 @@ test("operator sees only a non-sensitive product handoff and explicitly records 
   assert.deepEqual(copied, ["ChatGPT Plus · 美国（US） · 续费"]);
   assert.equal(f.calls.filter(c => c.url.endsWith("/manage")).length, 0);
   assert.equal(f.get(".channel-brief a").rel, "noopener noreferrer");
-  for (const action of ["submitted", "hold"]) {
-    await f.click('[data-action="' + action + '"]');
-    assert.equal(f.get("dialog").open, true);
-    job.workState = action;
-    await f.click("#confirm-yes");
-    assert.deepEqual(f.calls.filter(c => c.url.endsWith("/manage")).at(-1).body, { orderId: job.orderId, action });
-    assert.equal(f.get("#copy-spec"), null);
-    assert.equal(f.get('[data-action="' + action + '"]'), null);
-    assert.ok(f.get('[data-action="done"]'));
-  }
-  assert.match(f.get(".work-panel").textContent, /异常待核实/);
+  assert.equal(f.get('[data-action="done"]'),null);
+  assert.equal(f.get('[data-action="submitted"]'),null);
+  assert.match(f.get("#detail").textContent,/转到充值台/);
   assert.equal(f.get("#paid-form"), null);
 });
 test("stale claim refreshes the assignee, keeps staff read only and allows explicit admin handover", async (t) => {
@@ -1369,31 +1361,105 @@ test('collection queue counts review and reported, syncs selection and updates w
   assert.equal(f.get('#recharge-todo').getAttribute('aria-pressed'), 'true');
 });
 
-test('inline synthetic walkthrough works with no orders and makes no requests', async (t) => {
+test("rehearsal uses the real surface with fake receipt, hold and no network writes", async t => {
   const f = await fixture(t, { queue: [] });
+  assert.equal(f.get("#admin").dataset.view, "desk");
   const before = f.calls.length;
-  assert.equal(f.get('.recharge-queue').hidden, false);
-  assert.equal(f.get('#queue-demo').hidden, true);
-  await f.click('#queue-demo-toggle');
-  assert.equal(f.get('#queue-demo-toggle').getAttribute('aria-expanded'), 'true');
-  assert.equal(f.get('#queue-demo').hidden, false);
-  for (const label of ['模拟到账', '开始人工办理', '记录渠道已提交', '确认已实际交付']) {
-    assert.equal(f.get('#queue-demo-next').textContent, label);
-    await f.click('#queue-demo-next');
-  }
-  assert.equal(f.get('#queue-demo-next').disabled, true);
-  assert.match(f.get('#queue-demo-status').textContent, /演练已完成/);
-  assert.equal(f.doc.querySelectorAll('.queue-demo-steps .complete').length, 4);
-  assert.equal(f.doc.querySelectorAll('dialog').length, 1);
-  assert.equal(f.get('#queue-demo a'), null);
-  assert.equal(f.get('#orders').children.length, 0);
-  await f.click('#queue-demo-reset');
-  assert.equal(f.get('#queue-demo-next').textContent, '模拟到账');
-  assert.equal(f.get('#queue-demo-next').disabled, false);
-  assert.equal(f.calls.length, before);
-  f.state.queue = [order({ email: 'private-customer@example.invalid' })];
+  await f.click("#ops-demo-toggle");
+  const doOp = name => f.click('[data-op="'+name+'"]');
+  assert.equal(f.get("#ops-ticket").dataset.state, "paid");
+  await doOp("confirmed");
+  assert.ok(f.get('[data-op="prepare"]').disabled);
+  await f.click("#ops-verified");
+  await doOp("prepare");
+  assert.ok(f.get("#ops-receipt"));
+  assert.ok(f.get('[data-op="submitted"]').disabled);
+  f.input("#ops-receipt","not a receipt");
+  assert.ok(f.get('[data-op="submitted"]').disabled);
+  f.input("#ops-receipt","DEMO001");
+  await doOp("submitted");
+  f.get("#ops-reason").value = "balance";
+  await doOp("hold");
+  assert.equal(f.get('[data-op="done"]'),null);
+  assert.match(f.get("#ops-ticket").textContent,/渠道余额不足/);
+  f.input("#ops-receipt","OTHER001");
+  assert.ok(f.get('[data-op="submitted"]').disabled);
+  f.input("#ops-receipt","DEMO001");
+  await doOp("submitted");
+  await doOp("done");
+  assert.match(f.get("#ops-ticket").textContent,/演练完成/);
+  assert.equal(f.calls.length,before);
+  f.state.queue = [order({email:"hidden@example.invalid",fulfillment:fulfillment()})];
   await f.poll();
-  assert.doesNotMatch(f.get('#queue-demo').textContent, /private-customer|11111111/);
-  await f.click('#queue-demo-toggle');
-  assert.equal(f.get('#queue-demo').hidden, true);
+  assert.doesNotMatch(f.get("#ops-desk").textContent,/hidden@example/);
+  await f.click("#ops-demo-toggle");
+  assert.match(f.get("#ops-ticket").textContent,/等待客户付款/);
+  assert.equal(f.get("[data-op]"),null);
+});
+
+const operatorJob = (extra = {}) => order({
+  stage:"processing",operator:"test_staff",workState:"claimed",
+  fulfillment:fulfillment({claimState:"claimed",claimedAt:1800000000}),
+  execution:{state:"started",revision:1,receipt:"",channel:"manual"},...extra
+});
+
+test("desk picks actionable first, keeps editor on polling and invalidates it on takeover", async t => {
+  const job = operatorJob();
+  const another = operatorJob({stage:"paid",orderId:"paid-other",operator:null,execution:undefined});
+  const f = await fixture(t,{queue:[another,job]});
+  assert.equal(f.get("#ops-ticket").dataset.state,"started");
+  f.input("#ops-receipt","FORM12345");
+  f.state.queue.unshift(operatorJob({orderId:"hold-first",execution:{state:"hold",revision:2,reason:"unknown"}}));
+  await f.poll();
+  assert.equal(f.get("#ops-receipt").value,"FORM12345");
+  job.operator="other";
+  job.execution.revision++;
+  await f.poll();
+  assert.equal(f.get("#ops-receipt"),null);
+  assert.equal(f.get("[data-op]"),null);
+  await f.click("#ops-next");
+  assert.equal(f.get("#ops-ticket").dataset.state,"hold");
+  await f.click('[data-lane="ready"]');
+  assert.equal(f.get("#ops-ticket").dataset.state,"paid");
+  f.input("#ops-search","not-found");
+  assert.equal(f.get("#ops-ticket").dataset.state,"empty");
+  await f.click('[data-view-to="orders"]');
+  assert.equal(f.get("#ops-desk").hidden,true);
+  assert.equal(f.get('[data-view-to="settings"]'),null);
+  assert.equal(f.calls.filter(c=>c.url.endsWith("/manage")).length,0);
+});
+
+test("offline receipt matching rejects ambiguous data and never imports another operator's rows", async t => {
+  const {matchReceipts} = await modulePromise;
+  const job = operatorJob();
+  const other = operatorJob({operator:"someone-else",orderId:"22222222-2222-4222-8222-222222222222"});
+  const line = job.orderId+",DEMO1234";
+  const read = rows => matchReceipts("工单号,渠道单号\n"+rows,[job,other],account("staff").user);
+  assert.equal(read(line+"\n"+other.orderId+",AB1234").size,1);
+  for (const bad of [line+"\n"+line, line+"\n"+other.orderId+",demo1234",line+",unexpected",job.orderId+",=A123456",job.orderId+",https://example.invalid"]) assert.throws(()=>read(bad));
+  const f = await fixture(t,{queue:[job]});
+  const file = f.get("#ops-file");
+  Object.defineProperty(file,"files",{value:[{name:"sheet.csv",size:80,text:async()=>"工单号,渠道单号\n"+line}]});
+  await file.onchange({target:file});
+  assert.equal(f.get("#ops-receipt").value,"DEMO1234");
+  assert.equal(f.calls.filter(c=>c.url.endsWith("/manage")).length,0);
+  await f.click("#ops-clear");
+  assert.equal(f.get("#ops-receipt").value,"");
+});
+
+test("admin takeover includes current revision and expected operator, no new external execution",async t=>{
+  const job = operatorJob({operator:"other"});
+  const f = await fixture(t,{role:"admin",queue:[job]});
+  await f.click('[data-op="takeover"]');
+  await f.click("#confirm-yes");
+  assert.deepEqual(f.calls.find(c=>c.url.endsWith("/manage")).body,{
+    action:"takeover",orderId:job.orderId,revision:1,expectedOperator:"other",
+  });
+  assert.equal(f.get('[data-op="prepare"]'),null);
+  await f.click('[data-view-to="settings"]');
+  assert.equal(f.get("#settings").open,true);
+  await f.click("#pricing-entry");
+  assert.equal(f.get("#admin").dataset.view,"pricing");
+  await f.click(".pricing-heading button");
+  assert.equal(f.get("#admin").dataset.view,"settings");
 });

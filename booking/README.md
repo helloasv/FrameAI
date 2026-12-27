@@ -1,4 +1,4 @@
-# FrameAI orders · v9
+# FrameAI orders · v10
 
 For an authenticated account without a saved contact address, the purchase endpoint accepts `contactEmail` with the usual order consent. The initial address and order commit together. Checkout cannot overwrite an existing address. Replaying the original request with the same address and request ID returns the original receipt. Login, ownership and legacy lookup rules are unchanged.
 
@@ -6,7 +6,9 @@ Python 3.10+ with local SQLite, bound to 127.0.0.1:18761 behind Nginx. Customers
 
 ## Website accounts and workbench
 
-The v9 workbench patch uses the existing order audit trail. Deploy the server before replacing the admin assets and refresh open workbenches. There is no schema change. After verified payment and any required customer submission, the first staff `confirmed` transition claims the job atomically. Concurrent claims return HTTP 409. Only the assigned operator can record `submitted` or `hold` on a membership in progress, or confirm actual delivery with `done`. An administrator can use `takeover` with the observed `expectedOperator` (null for an unassigned job). A stale assignment fails without changing the order. The restricted maintenance CLI remains available.
+The v10 workbench starts in the operator queue. A verified membership can be claimed with `confirmed` after customer submission or automatic handoff. Only the assigned operator can advance that order. `prepare` records the manual eligibility check, including buyer authorization and region, and locks the work order. Only an authorized person can perform the actual recharge outside FrameAI. The staff queue's `execution` field carries the revision, state, channel, receipt, reason and last update. Customer responses omit these fields.
+
+Every membership execution action on `/api/portal/manage` requires the current integer `revision`. Use `prepare` with `verified=true` and `channel=manual` or `partner`, then `submitted` with a non-secret business reference in `receipt`. A reference must be unique among retained orders. Use `hold` with `reason` set to `unknown`, `balance`, `rejected`, `account` or `region`. A held order can only move back to verification by confirming the original accepted transaction with `submitted`. Confirm real delivery with `done` after a recorded acceptance. An administrator can use `takeover` with `expectedOperator` (null if unassigned) and the current revision. A customer choice during preflight invalidates the operator's open confirmation. Concurrent or stale requests fail without overwriting the new state.
 
 After settlement and submission, the authenticated order owner can choose `target_same` or `target_contact` on `/api/portal/status` before any recorded channel operation. The first choice is final and exact repeats are harmless. Only the selection is recorded. Choosing contact raises the support flag. This is a statement of intent and gives staff no access to customer accounts.
 
@@ -107,7 +109,7 @@ Default `FRAMEAI_DB=/var/lib/frameai-booking/orders.sqlite3` is set explicitly i
 both service units. The database is mode 0600 in a mode 0700 directory; SQLite
 journals inherit umask 0077. Do not set the database to a shared directory: the
 application enforces mode 0700 on its direct parent. Code is root-owned and the
-service user cannot edit it. Schema creation and the v9 migration run automatically at startup. Review the
+service user cannot edit it. Schema creation and the v10 migration run automatically at startup. Review the
 migration and rollback section before upgrading a database with retained orders. Keep SQLite files off NFS/network shares.
 
 Merge `nginx.example.conf` into the existing Nginx configuration: zone directives
@@ -136,7 +138,7 @@ sudo -u frameai-booking env FRAMEAI_DB=/var/lib/frameai-booking/orders.sqlite3 /
 | `paylink ID AMOUNT URL` | Attach one verified order-specific merchant link. Use only an approved HTTPS qr.alipay.com link with one 6–160 character alphanumeric, underscore or hyphen path segment. Verify the payee and order amount before submitting. Links are immutable and cannot be shared between retained orders. |
 | `paid ID AMOUNT` | Only after matching actual merchant settlement and order amount. Transitions awaiting_payment or reported to paid. The same manual verification is available for legacy_confirmed without issuing a new link. |
 | `reopen ID AMOUNT` | After checking that no funds arrived and no settlement is pending, correct a mistaken report using its original link. Never reopen a paid order. |
-| `update ID confirmed`, `update ID done` | Start processing a paid order, then record completed delivery. |
+| `update ID confirmed`, `update ID done` | Ordinary services only. For memberships use the authenticated operator desk for assignment and delivery. |
 | `update ID cancelled` | Only for pending orders without a payment link. This does not void an external transaction or process a refund. |
 
 A merchant must handle expired links, disputes, transaction closure and refunds through its own business processes. Do not use these flags to infer settlement. Keep required accounting records separately. The daily prune timer removes orders at 30 days from creation, including linked progress, irrespective of stage. Do not rely on this database as a long-term payment ledger.
@@ -165,6 +167,12 @@ Keep the existing v4 tables and data, add payment_intents with one row per autom
 
 From the complete project root, run `python -m unittest discover -s booking -p "test_*.py"` under the appropriate test identity and `node website/checkout.integration.cjs`. The latter exercises fifteen product flows with a temporary database, loopback HTTP and intercepted payment navigation. [Sandbox notes](SANDBOX.md) cover the separate synthetic balances. No test confirms actual payment or fulfilment.
 
+
+### v9 to v10 · operator desk
+
+Stop writes and the pruning timer. Back up the SQLite database outside the website in a private directory and check integrity. Stage matching admin assets and service code. Run the new store constructor as the service user before restoring intake. In one transaction it adds `order_execution` with a cascading order key and a case-insensitive unique reference. Existing in-flight memberships keep their known submission or hold state. Those with unknown external activity move to reconciliation. Completed orders stay completed. No receipt or channel is invented.
+
+Verify version 10, all 18 tables, integrity and foreign keys. Compare the original 17 tables in both directions against the backup, check old indexes and triggers, then switch the website and restart the service and timer. Recheck both catalogs, health and protected routes. Refresh all open workbenches. Only restore the snapshot together with the old code while writes are still stopped. After reopening, keep a v10-compatible service and fix forward. Do not replace the live database with an older backup.
 
 ### v8 to v9 · registration guidance
 

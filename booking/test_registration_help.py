@@ -117,25 +117,26 @@ class V8RegistrationMigrationTests(StoreFixture, unittest.TestCase):
                 db.execute(f'ALTER TABLE {table}_v8 RENAME TO {table}')
                 for statement in objects:
                     db.execute(statement)
+            db.execute('DROP TABLE IF EXISTS order_execution')
             db.execute('PRAGMA user_version=8')
             self.assertEqual(db.execute('PRAGMA foreign_key_check').fetchall(), [])
         with self.store.connection() as db:
             self.tables = [r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")]
             self.before = {table: [tuple(r) for r in db.execute('SELECT * FROM ' + table)] for table in self.tables}
-            self.objects = [tuple(r) for r in db.execute("SELECT name,sql FROM sqlite_master WHERE type IN ('index','trigger') ORDER BY name")]
+            self.objects = [tuple(r) for r in db.execute("SELECT name,sql FROM sqlite_master WHERE type IN ('index','trigger') AND tbl_name!='order_execution' ORDER BY name")]
 
     def test_v8_rebuild_preserves_every_row_schema_object_and_concurrent_start(self):
         with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
             stores = list(pool.map(lambda _: booking.Store(self.path), range(12)))
         with stores[0].connection() as db:
             self.assertEqual(db.execute('PRAGMA foreign_keys').fetchone()[0], 1)
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 9)
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], booking.SCHEMA_VERSION)
             self.assertEqual(db.execute('PRAGMA integrity_check').fetchone()[0], 'ok')
             self.assertEqual(db.execute('PRAGMA foreign_key_check').fetchall(), [])
             for table, rows in self.before.items():
                 current = [tuple(r) for r in db.execute('SELECT * FROM ' + table)]
                 self.assertEqual(current, rows + [('registration-help', 10)] if table == 'catalog' else rows, table)
-            self.assertEqual([tuple(r) for r in db.execute("SELECT name,sql FROM sqlite_master WHERE type IN ('index','trigger') ORDER BY name")], self.objects)
+            self.assertEqual([tuple(r) for r in db.execute("SELECT name,sql FROM sqlite_master WHERE type IN ('index','trigger') AND tbl_name!='order_execution' ORDER BY name")], self.objects)
             self.assertFalse(any('_v9' in r[0] for r in db.execute("SELECT name FROM sqlite_master")))
             with self.assertRaises(sqlite3.IntegrityError):
                 db.execute("INSERT INTO catalog VALUES ('unknown-service',10)")

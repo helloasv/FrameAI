@@ -71,19 +71,31 @@ class AccountTargetTests(StoreFixture, unittest.TestCase):
         self.assertNotIn('order-contact', rendered)
         self.assertEqual(self.audit(order_id)[0]['actor'], 'owner')
 
+    def test_choice_after_claim_invalidates_an_open_confirmation(self):
+        order_id = self.create_order()
+        self.manage(3, order_id, 'confirmed')
+        self.read(order_id, 'target_contact')
+        self.read(order_id, 'target_contact')
+        with self.assertRaises(booking.PortalError) as stale:
+            self.manage(3, order_id, 'prepare', revision=0, channel='manual', verified=True)
+        self.assertEqual(stale.exception.code, 'stale_order')
+        self.manage(3, order_id, 'prepare', revision=1, channel='manual', verified=True)
+        self.assertEqual(self.dispatch(3, 'queue', {})[1]['items'][0]['execution']['state'], 'started')
+
     def test_contact_support_same_retry_is_noop_after_fulfillment_and_alternative_conflicts(self):
         order_id = self.create_order()
         self.assertTrue(self.read(order_id, 'target_contact')['supportRequested'])
         events = self.audit(order_id)
         self.manage(3, order_id, 'confirmed')
         self.manage(3, order_id, 'resolve')
-        self.manage(3, order_id, 'submitted')
+        self.manage(3, order_id, 'prepare', revision=0, channel='manual', verified=True)
+        self.manage(3, order_id, 'submitted', revision=1, receipt='SYNTHETIC_123')
         retry = self.read(order_id, 'target_contact')
         self.assertEqual(retry['accountTarget'], 'contact')
         self.assertFalse(retry['supportRequested'])
         self.assertNotIn('targetAvailable', retry)
         self.assertNotIn('targetHint', retry)
-        self.manage(3, order_id, 'done')
+        self.manage(3, order_id, 'done', revision=2)
         self.assertEqual(self.read(order_id, 'target_contact')['accountTarget'], 'contact')
         with self.assertRaises(booking.Conflict):
             self.read(order_id, 'target_same')
@@ -96,11 +108,17 @@ class AccountTargetTests(StoreFixture, unittest.TestCase):
         # Separate new fixtures avoid the per-account purchase throttle.
         with self.store.connection() as db:
             db.execute('UPDATE orders SET created_at=created_at-61')
-        for action in ('submitted', 'hold', 'done'):
+        for action in ('prepare', 'submitted', 'hold', 'done'):
             order_id = self.create_order()
             self.manage(3, order_id, 'confirmed')
             self.assertTrue(self.read(order_id)['targetAvailable'])
-            self.manage(3, order_id, action)
+            self.manage(3, order_id, 'prepare', revision=0, channel='manual', verified=True)
+            if action in ('submitted', 'done'):
+                self.manage(3, order_id, 'submitted', revision=1, receipt='SYNTHETIC_' + order_id.replace('-', '')[:12])
+            if action == 'hold':
+                self.manage(3, order_id, 'hold', revision=1, reason='unknown')
+            if action == 'done':
+                self.manage(3, order_id, 'done', revision=2)
             self.assert_rejected(order_id)
 
     def test_auto_payment_must_be_verified_and_claimed_target_expires_with_order(self):

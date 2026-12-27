@@ -1,5 +1,6 @@
 """Atomic handoff regression checks with synthetic users and isolated SQLite."""
 import concurrent.futures
+import sqlite3
 from email.message import Message
 from types import SimpleNamespace
 import unittest
@@ -61,124 +62,163 @@ class OperatorHandoffTests(StoreFixture, unittest.TestCase):
             self.assertNotIn('operator', str(result))
             self.assertNotIn('workState', str(result))
 
-    def test_atomic_claim_roles_takeover_and_independent_event_state(self):
+    def execution(self, order_id):
+        return self.item(order_id)['execution']
+
+    def step(self, user_id, order_id, action, **extra):
+        return self.manage(user_id, order_id, action, revision=self.execution(order_id)['revision'], **extra)
+
+    def prepare(self, order_id, user_id=2):
+        return self.step(user_id, order_id, 'prepare', channel='manual', verified=True)
+
+    def test_atomic_claim_execution_takeover_and_customer_isolation(self):
         order_id = self.create_order()
-        self.assertNotIn('operator', self.item(order_id))
-        self.rejected(1, order_id, 'confirmed', 403, 'forbidden')
         def claim(user_id):
             try:
-                return user_id, self.manage(user_id, order_id, 'confirmed')[0]
-            except booking.PortalError as error:
-                return user_id, error.status
-        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-            results = list(pool.map(claim, [2, 3, 2, 3]))
-        winners = [user_id for user_id, status in results if status == 200]
-        self.assertEqual(len(winners), 1)
-        self.assertEqual(sorted(status for _, status in results), [200, 409, 409, 409])
-        owner = winners[0]
-        other = 3 if owner == 2 else 2
-        username = 'staff001' if owner == 2 else 'staff002'
-        self.assert_work(order_id, username, 'claimed')
-        for action in ('confirmed', 'submitted', 'hold', 'done'):
-            self.rejected(other, order_id, action, 409, 'stale_order')
-        self.rejected(owner, order_id, 'confirmed', 409, 'stale_order')
-        self.rejected(owner, order_id, 'takeover', 403, 'forbidden', expectedOperator=username)
-        for action in ('submitted', 'hold', 'submitted', 'hold'):
-            self.assertEqual(self.manage(owner, order_id, action), (200, {'ok': True}))
-            self.assert_work(order_id, username, action)
-        self.store.mutate(order_id, 'confirmed', actor='cli:synthetic', _cli=True)
-        self.assert_work(order_id, username, 'hold')
-        self.rejected(4, order_id, 'takeover', 400, 'invalid_fields')
-        self.rejected(4, order_id, 'takeover', 400, 'invalid_request', expectedOperator=3)
-        self.rejected(4, order_id, 'takeover', 409, 'stale_order', expectedOperator=None)
-        self.manage(4, order_id, 'takeover', expectedOperator=username)
-        self.assert_work(order_id, 'admin001', 'hold')
-        self.rejected(5, order_id, 'takeover', 409, 'stale_order', expectedOperator=username)
-        self.rejected(4, order_id, 'takeover', 409, 'stale_order', expectedOperator='admin001')
-        self.rejected(owner, order_id, 'done', 409, 'stale_order')
-        self.manage(4, order_id, 'submitted')
-        self.manage(4, order_id, 'done')
-        self.manage(other, order_id, 'done')
-        self.assert_work(order_id, 'admin001', 'done', 'done')
-        with self.store.connection() as db:
-            events = [row[0] for row in db.execute('SELECT action FROM portal_audit WHERE order_id=? ORDER BY audit_id', (order_id,))]
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 9)
-        self.assertEqual(events.count('confirmed'), 1)
-        self.assertEqual(events.count('takeover'), 1)
-        self.assertEqual(events.count('done'), 1)
-        self.assertEqual(events[-5:], ['submitted', 'hold', 'takeover', 'submitted', 'done'])
-
-    def test_competing_admin_takeovers_have_one_winner_and_cli_name_grants_no_authority(self):
-        order_id = self.create_order()
-        self.manage(2, order_id, 'confirmed')
-        def takeover(user_id):
-            try:
-                return self.manage(user_id, order_id, 'takeover', expectedOperator='staff001')[0]
+                return self.manage(user_id, order_id, 'confirmed')[0]
             except booking.PortalError as error:
                 return error.status
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-            self.assertEqual(sorted(pool.map(takeover, [4, 5])), [200, 409])
-        with self.store.connection() as db:
-            db.execute("UPDATE portal_users SET username='cli' WHERE user_id=3")
-        self.rejected(3, order_id, 'done', 409, 'stale_order')
-        self.rejected(3, order_id, 'hold', 409, 'stale_order')
-        self.rejected(3, order_id, 'done', 400, 'invalid_fields', _cli=True)
-
-    def test_orphan_processing_requires_admin_takeover_cli_stays_compatible(self):
-        order_id = self.create_order()
-        self.store.mutate(order_id, 'confirmed', actor='cli', _cli=True)
-        self.store.mutate(order_id, 'confirmed', actor='cli', _cli=True)
-        self.assert_work(order_id, None, 'claimed')
-        for user_id in (2, 4):
-            for action in ('confirmed', 'done', 'submitted', 'hold'):
-                self.rejected(user_id, order_id, action, 409, 'stale_order')
-        self.manage(4, order_id, 'takeover', expectedOperator=None)
-        self.assert_work(order_id, 'admin001', 'claimed')
-        self.manage(4, order_id, 'done')
-        self.store.mutate(order_id, 'done', actor='cli', _cli=True)
+            self.assertEqual(sorted(pool.map(claim, [2, 3])), [200, 409])
+        operator = self.item(order_id)['operator']
+        owner = 2 if operator == 'staff001' else 3
+        other = 3 if owner == 2 else 2
+        self.assertEqual(self.execution(order_id)['state'], 'ready')
+        self.rejected(other, order_id, 'prepare', 409, 'stale_order', revision=0, channel='manual', verified=True)
+        self.prepare(order_id, owner)
+        self.rejected(owner, order_id, 'done', 409, 'execution_conflict', revision=1)
+        self.step(owner, order_id, 'submitted', receipt='SYNTHETIC_123')
+        self.step(owner, order_id, 'hold', reason='unknown')
+        self.rejected(owner, order_id, 'done', 409, 'execution_conflict', revision=3)
+        self.rejected(owner, order_id, 'prepare', 409, 'execution_conflict', revision=3, channel='manual', verified=True)
+        self.rejected(4, order_id, 'takeover', 409, 'stale_order', revision=2, expectedOperator=operator)
+        self.step(4, order_id, 'takeover', expectedOperator=operator)
+        self.assertEqual(self.execution(order_id)['receipt'], 'SYNTHETIC_123')
+        self.rejected(owner, order_id, 'done', 409, 'stale_order', revision=4)
+        self.rejected(4, order_id, 'submitted', 409, 'execution_conflict', revision=4, receipt='DIFFERENT_123')
+        self.step(4, order_id, 'submitted', receipt='synthetic_123')
+        self.step(4, order_id, 'done')
         self.assert_work(order_id, 'admin001', 'done', 'done')
-        unknown = self.create_order()
+        for output in (self.store.portal_orders(1), self.store.progress({'orderId':order_id,'action':'read'}, 1), self.store.show(order_id)):
+            self.assertNotIn('execution', str(output))
+            self.assertNotIn('SYNTHETIC_123', str(output))
         with self.store.connection() as db:
-            db.execute("UPDATE order_progress SET stage='processing' WHERE order_id=?", (unknown,))
-        self.assert_work(unknown, None, 'claimed')
-        self.manage(4, unknown, 'takeover', expectedOperator=None)
-        self.assert_work(unknown, 'admin001', 'claimed')
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 10)
 
-    def test_work_states_never_grant_payment_require_membership_and_actual_claim(self):
-        unpaid = self.create_order(paid=False)
-        for action in ('submitted', 'hold', 'takeover'):
-            with self.assertRaises(ValueError):
-                self.manage(4, unpaid, action, **({'expectedOperator': None} if action == 'takeover' else {}))
-        self.assertEqual(self.item(unpaid)['stage'], 'pending')
-        self.assertEqual(self.item(unpaid)['fulfillment']['claimState'], 'unpaid')
+    def test_validation_reference_uniqueness_and_cli_bypass(self):
+        first = self.create_order()
+        self.manage(2, first, 'confirmed')
+        for extra in ({'revision':True,'channel':'manual','verified':True}, {'revision':0,'channel':'manual','verified':False}):
+            self.rejected(2, first, 'prepare', 400, 'invalid_execution', **extra)
+        self.prepare(first)
+        for receipt in ('no_digits', '12345', 'https://invalid', 'sk-secret123', 'token12345', 'secret_123', '123456 '):
+            self.rejected(2, first, 'submitted', 400, 'invalid_execution', revision=1, receipt=receipt)
+        self.step(2, first, 'submitted', receipt='SYNTHETIC_456')
+        with self.store.connection() as db:
+            db.execute('UPDATE orders SET created_at=created_at-61')
+        second = self.create_order()
+        self.manage(2, second, 'confirmed')
+        self.prepare(second)
+        self.rejected(2, second, 'submitted', 409, 'receipt_conflict', revision=1, receipt='synthetic_456')
+        for action in ('prepare', 'submitted', 'hold', 'done'):
+            with self.assertRaises(booking.PortalError):
+                self.store.mutate(second, action, actor='cli', _cli=True)
+        self.rejected(2, second, 'hold', 400, 'invalid_fields', revision=1, reason='unknown', receipt='SYNTHETIC_456')
+
+    def test_legacy_migration_reconciles_original_reference_only_and_cascades(self):
+        order_id = self.create_order()
+        self.manage(2, order_id, 'confirmed')
+        with self.store.connection() as db:
+            self.store.audit(db, 'staff001', 'submitted', order_id)
+            db.execute('DROP TABLE order_execution')
+            db.execute('PRAGMA user_version=9')
+        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+            list(pool.map(lambda _: booking.Store(self.path), range(3)))
+        self.assertTrue(self.execution(order_id)['legacy'])
+        self.rejected(2, order_id, 'prepare', 409, 'execution_conflict', revision=0, channel='manual', verified=True)
+        self.rejected(2, order_id, 'done', 409, 'execution_conflict', revision=0)
+        self.step(2, order_id, 'hold', reason='unknown')
+        self.step(2, order_id, 'submitted', receipt='ORIGINAL_123')
+        self.step(2, order_id, 'done')
+        with self.store.connection() as db:
+            self.assertEqual(db.execute('PRAGMA foreign_key_check').fetchall(), [])
+            db.execute('DELETE FROM orders WHERE order_id=?', (order_id,))
+            self.assertEqual(db.execute('SELECT count(*) FROM order_execution').fetchone()[0], 0)
+
+    def test_migration_never_reissues_an_inflight_order_without_a_receipt(self):
+        order_id = self.create_order()
+        self.manage(2, order_id, 'confirmed')
+        with self.store.connection() as db:
+            db.execute('DROP TABLE order_execution')
+            db.execute('PRAGMA user_version=9')
+        booking.Store(self.path)
+        self.assertTrue(self.execution(order_id)['legacy'])
+        self.assertEqual(self.execution(order_id)['state'], 'hold')
+        self.rejected(2, order_id, 'prepare', 409, 'execution_conflict', revision=0, channel='manual', verified=True)
+        self.rejected(2, order_id, 'done', 409, 'execution_conflict', revision=0)
+
+    def test_takeover_ready_is_not_legacy_and_preserves_ordinary_flow(self):
+        order_id = self.create_order()
+        self.manage(2, order_id, 'confirmed')
+        self.step(4, order_id, 'takeover', expectedOperator='staff001')
+        self.assertFalse(self.execution(order_id)['legacy'])
+        self.prepare(order_id, 4)
+        with self.store.connection() as db:
+            db.execute('UPDATE orders SET created_at=created_at-61')
         ordinary = self.create_order(membership=False)
         self.manage(2, ordinary, 'confirmed')
-        for action in ('submitted', 'hold'):
-            with self.assertRaises(ValueError):
-                self.manage(2, ordinary, action)
         self.manage(2, ordinary, 'done')
-        paid = self.create_order()
-        self.manage(2, paid, 'confirmed')
-        with self.store.connection() as db:
-            db.execute('UPDATE fulfillments SET claimed_at=NULL WHERE order_id=?', (paid,))
-        for action in ('submitted', 'hold'):
-            with self.assertRaises(ValueError):
-                self.manage(2, paid, action)
-        self.assert_work(paid, 'staff001', 'claimed')
-        with self.assertRaises(booking.PortalError):
-            self.store.mutate(paid, 'hold', actor='buyer001')
+        self.assertNotIn('execution', self.item(ordinary))
 
-    def test_gateway_payment_supports_work_states_without_payment_override(self):
+    def test_gateway_payment_claim_and_authority_remain_required(self):
         self.store = booking.Store(self.path, FakeGateway())
-        value = payload(service='chatgpt-plus', expectedPrice=180, selection=selection(autoSubmit=True))
-        order_id = self.store.create(value, 1)[0]['orderId']
-        self.assertEqual(self.item(order_id)['paymentState'], 'waiting')
-        with self.assertRaises(ValueError):
-            self.manage(2, order_id, 'submitted')
-        self.store.accept_payment({'out_trade_no': order_id.replace('-', ''), 'amount_fen': 18000, 'trade_no': 'synthetic_trade'})
+        order_id = self.store.create(payload(service='chatgpt-plus', expectedPrice=180,
+            selection=selection(autoSubmit=True)), 1)[0]['orderId']
+        self.rejected(2, order_id, 'prepare', 409, 'execution_conflict', revision=0, channel='manual', verified=True)
+        self.store.accept_payment({'out_trade_no': order_id.replace('-', ''), 'amount_fen':18000, 'trade_no':'synthetic_trade'})
         self.manage(2, order_id, 'confirmed')
-        self.manage(2, order_id, 'submitted')
-        self.manage(2, order_id, 'hold')
-        self.assert_work(order_id, 'staff001', 'hold')
+        self.rejected(1, order_id, 'prepare', 403, 'forbidden', revision=0, channel='manual', verified=True)
+        self.rejected(2, order_id, 'takeover', 403, 'forbidden', revision=0, expectedOperator='staff001')
+        with self.store.connection() as db:
+            db.execute('UPDATE fulfillments SET claimed_at=NULL WHERE order_id=?', (order_id,))
+        self.rejected(2, order_id, 'prepare', 409, 'execution_conflict', revision=0, channel='manual', verified=True)
+        with self.store.connection() as db:
+            db.execute('UPDATE fulfillments SET claimed_at=1 WHERE order_id=?', (order_id,))
+        self.prepare(order_id)
+        self.step(2, order_id, 'submitted', receipt='GATEWAY_123')
+        self.step(2, order_id, 'done')
         self.assertEqual(self.item(order_id)['paymentState'], 'paid')
-        self.assertEqual(self.store.portal_orders(1)[0]['stage'], 'processing')
+
+    def test_competing_prepare_and_takeover_have_one_winner(self):
+        order_id = self.create_order()
+        self.manage(2, order_id, 'confirmed')
+        def prepare(_):
+            try:
+                return self.manage(2, order_id, 'prepare', revision=0, channel='partner', verified=True)[0]
+            except booking.PortalError as error:
+                return error.status
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertEqual(sorted(pool.map(prepare, range(2))), [200,409])
+        def takeover(user_id):
+            try:
+                return self.manage(user_id, order_id, 'takeover', revision=1, expectedOperator='staff001')[0]
+            except booking.PortalError as error:
+                return error.status
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertEqual(sorted(pool.map(takeover, (4,5))), [200,409])
+        self.assertEqual(self.execution(order_id)['revision'], 2)
+        self.assertEqual(self.execution(order_id)['state'], 'started')
+
+    def test_v9_migration_failure_rolls_back_table_and_version(self):
+        self.create_order()
+        with self.store.connection(foreign_keys=False) as db:
+            db.execute('DROP TABLE order_execution')
+            db.execute('PRAGMA user_version=9')
+            db.execute("INSERT INTO order_progress(order_id,stage) VALUES ('synthetic-orphan','pending')")
+            before = [tuple(row) for row in db.execute('SELECT * FROM orders')]
+        with self.assertRaises(sqlite3.IntegrityError):
+            booking.Store(self.path)
+        with self.store.connection() as db:
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 9)
+            self.assertIsNone(db.execute("SELECT name FROM sqlite_master WHERE name='order_execution'").fetchone())
+            self.assertEqual([tuple(row) for row in db.execute('SELECT * FROM orders')], before)

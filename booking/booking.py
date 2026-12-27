@@ -29,7 +29,7 @@ DESKTOP_SERVICE_IDS = SERVICE_IDS
 SERVICE_IDS = (*DESKTOP_SERVICE_IDS, "registration-help")
 GUIDANCE_IDS = {"install", "setup", "registration-help"}
 SERVICES = {service: (service, {"install": 29, "setup": 59, "registration-help": 10}.get(service)) for service in SERVICE_IDS}
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 MEMBERSHIPS = set(SERVICE_IDS) - GUIDANCE_IDS - {"codex-credits"}
 CHATGPT_MEMBERSHIPS = {"chatgpt-plus", "chatgpt-pro-100", "chatgpt-pro-200", "chatgpt-pro-500", "chatgpt-go"}
 REGIONS = ("US", "PH", "CL", "JP", "EG", "DE", "MX", "SE")
@@ -320,6 +320,24 @@ class Store:
             if version < 9:
                 self._expand_service_checks(db)
                 db.execute("INSERT OR IGNORE INTO catalog VALUES ('registration-help',10)")
+            if version < 10:
+                db.execute("""CREATE TABLE order_execution (
+                    order_id TEXT PRIMARY KEY REFERENCES orders(order_id) ON DELETE CASCADE,
+                    revision INTEGER NOT NULL CHECK(typeof(revision)='integer' AND revision>=0),
+                    state TEXT NOT NULL CHECK(state IN ('ready','started','submitted','hold','done')),
+                    channel TEXT NOT NULL CHECK(channel IN ('','manual','partner')),
+                    receipt TEXT COLLATE NOCASE UNIQUE,
+                    reason TEXT NOT NULL CHECK(reason IN ('','account','region','balance','unknown','rejected')),
+                    updated_at INTEGER NOT NULL)""")
+                # Previously the operator could have submitted externally before
+                # recording anything. Reconcile all legacy orders already in progress.
+                db.execute("""INSERT INTO order_execution
+                    SELECT f.order_id,0,CASE WHEN p.stage='done' THEN 'done' ELSE
+                        COALESCE((SELECT a.action FROM portal_audit a WHERE a.order_id=f.order_id
+                         AND a.action IN ('submitted','hold') ORDER BY audit_id DESC LIMIT 1),'hold') END,
+                        '',NULL,'unknown',o.updated_at
+                    FROM fulfillments f JOIN orders o USING(order_id) JOIN order_progress p USING(order_id)
+                    WHERE f.claimed_at IS NOT NULL AND p.stage IN ('processing','done')""")
             if [tuple(row) for row in db.execute("PRAGMA integrity_check")] != [("ok",)]:
                 raise sqlite3.IntegrityError("database integrity check failed")
             if db.execute("PRAGMA foreign_key_check").fetchone() is not None:
@@ -1015,6 +1033,8 @@ class Store:
         claimed = db.execute("SELECT claimed_at FROM fulfillments WHERE order_id=?", (row["order_id"],)).fetchone()
         if not claimed or claimed[0] is None:
             return False
+        if db.execute("SELECT 1 FROM order_execution WHERE order_id=? AND state!='ready'", (row["order_id"],)).fetchone():
+            return False
         return db.execute("""SELECT 1 FROM portal_audit WHERE order_id=?
             AND action IN ('submitted','hold','done') LIMIT 1""", (row["order_id"],)).fetchone() is None
 
@@ -1048,6 +1068,12 @@ class Store:
                     if not self._target_eligible(db, row):
                         raise Conflict()
                     self.audit(db, "owner", value["action"], row["order_id"])
+                    # An operator may be looking at an older choice in a confirmation dialog.
+                    # Invalidate that preflight under the same lock as the customer's update.
+                    if row["stage"] == "processing":
+                        db.execute("""INSERT INTO order_execution VALUES (?,1,'ready','',NULL,'',?)
+                            ON CONFLICT(order_id) DO UPDATE SET revision=revision+1,updated_at=excluded.updated_at""",
+                            (row["order_id"], int(time.time())))
                     if choice == "contact":
                         db.execute("UPDATE order_progress SET support_requested=1 WHERE order_id=?", (row["order_id"],))
             elif value["action"] == "support":
@@ -1098,7 +1124,61 @@ class Store:
         return {"operator": event.get("operator"),
                 "workState": "done" if stage == "done" else event.get("workState", "claimed")}
 
-    def mutate(self, order_id, action, amount=None, value=None, actor=None, *, expected_operator=None, _cli=False):
+    @staticmethod
+    def _execution_fields(db, order_id):
+        if not db.execute("SELECT 1 FROM fulfillments WHERE order_id=? AND claimed_at IS NOT NULL", (order_id,)).fetchone():
+            return {}
+        row = db.execute("SELECT * FROM order_execution WHERE order_id=?", (order_id,)).fetchone()
+        return {"execution": {"state": row["state"] if row else "ready",
+            "revision": row["revision"] if row else 0, "channel": row["channel"] if row else "",
+            "receipt": (row["receipt"] or "") if row else "", "reason": row["reason"] if row else "",
+            "updatedAt": row["updated_at"] if row else 0, "legacy": bool(row and not row["channel"] and row["state"] != "ready")}}
+
+    def _execute(self, db, order_id, action, revision, channel, verified, receipt, reason):
+        execution = self._execution_fields(db, order_id)["execution"]
+        if type(revision) is not int or revision < 0:
+            raise PortalError(400, "invalid_execution")
+        if revision != execution["revision"]:
+            raise PortalError(409, "stale_order")
+        state = execution["state"]
+        if action == "prepare":
+            if channel not in ("manual", "partner") or verified is not True:
+                raise PortalError(400, "invalid_execution")
+            if state != "ready" or execution["legacy"]:
+                raise PortalError(409, "execution_conflict")
+            execution.update(state="started", channel=channel)
+        elif action == "submitted":
+            if (not isinstance(receipt, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{5,31}", receipt)
+                    or not re.search(r"[0-9]", receipt)
+                    or re.search(r"(?i)(?:sk[-_]|token|secret|password|bearer|session|cookie|api[-_]?key)", receipt)):
+                raise PortalError(400, "invalid_execution")
+            if state not in ("started", "hold") and not (execution["legacy"] and state == "submitted" and not execution["receipt"]):
+                raise PortalError(409, "execution_conflict")
+            if execution["receipt"] and execution["receipt"].lower() != receipt.lower():
+                raise PortalError(409, "execution_conflict")
+            if db.execute("SELECT 1 FROM order_execution WHERE receipt=? COLLATE NOCASE AND order_id!=?", (receipt, order_id)).fetchone():
+                raise PortalError(409, "receipt_conflict")
+            execution.update(state="submitted", receipt=execution["receipt"] or receipt, reason="")
+        elif action == "hold":
+            if reason not in ("account", "region", "balance", "unknown", "rejected"):
+                raise PortalError(400, "invalid_execution")
+            if state not in ("started", "submitted"):
+                raise PortalError(409, "execution_conflict")
+            execution.update(state="hold", reason=reason)
+        elif action == "done":
+            if state != "submitted" or not execution["receipt"]:
+                raise PortalError(409, "execution_conflict")
+            execution.update(state="done")
+        elif action != "takeover":
+            raise PortalError(409, "execution_conflict")
+        db.execute("""INSERT INTO order_execution VALUES (?,?,?,?,?,?,?)
+            ON CONFLICT(order_id) DO UPDATE SET revision=excluded.revision,state=excluded.state,
+            channel=excluded.channel,receipt=excluded.receipt,reason=excluded.reason,updated_at=excluded.updated_at""",
+            (order_id, revision + 1, execution["state"], execution["channel"], execution["receipt"] or None,
+             execution["reason"], int(time.time())))
+
+    def mutate(self, order_id, action, amount=None, value=None, actor=None, *, expected_operator=None, _cli=False,
+               revision=None, channel=None, verified=None, receipt=None, reason=None):
         if action in ("paylink", "paid", "reopen") and (amount is None or not valid_price(amount)):
             raise ValueError("positive whole price required")
         if action == "paylink" and (not isinstance(value, str) or not re.fullmatch(r"https://qr\.alipay\.com/[A-Za-z0-9_-]{6,160}", value)):
@@ -1112,13 +1192,13 @@ class Store:
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             row = self._order(db, order_id)
-            if self._payment_fields(db, order_id) and action not in ("contact", "resolve", "confirmed", "done", "submitted", "hold", "takeover"):
+            if self._payment_fields(db, order_id) and action not in ("contact", "resolve", "confirmed", "prepare", "done", "submitted", "hold", "takeover"):
                 raise ValueError("automatic payment cannot be manually overridden")
             stage = row["stage"]
             target, status = stage, row["status"]
             # Only the restricted CLI retains its historical idempotent updates.
             cli = actor is None or _cli
-            operator_action = action in ("confirmed", "done", "submitted", "hold", "takeover")
+            operator_action = action in ("confirmed", "prepare", "done", "submitted", "hold", "takeover")
             if operator_action and not cli:
                 user = db.execute("SELECT username,role FROM portal_users WHERE username=? AND disabled=0", (actor,)).fetchone()
                 if user is None or user["role"] not in ("staff", "admin"):
@@ -1134,8 +1214,14 @@ class Store:
                     operator = self._operator_fields(db, order_id, stage)["operator"]
                     if action == "confirmed" or operator is None or operator.lower() != user["username"].lower():
                         raise PortalError(409, "stale_order")
-            if action in ("submitted", "hold", "takeover") and cli:
+            membership = row["service"] in MEMBERSHIPS and bool(db.execute("SELECT 1 FROM fulfillments WHERE order_id=?", (order_id,)).fetchone())
+            if (action in ("prepare", "submitted", "hold", "takeover") or (membership and action == "done")) and cli:
                 raise PortalError(403, "forbidden")
+            if action in ("prepare", "submitted", "hold") or (membership and action in ("done", "takeover")):
+                if (stage != "processing" or not self._execution_fields(db, order_id)
+                        or (self._payment_fields(db, order_id).get("paymentState") not in (None, "paid"))):
+                    raise PortalError(409, "execution_conflict")
+                self._execute(db, order_id, action, revision, channel, verified, receipt, reason)
             if action in ("paylink", "paid", "reopen") and row["price"] != amount:
                 raise ValueError("price mismatch")
             if action == "paylink":
@@ -1176,7 +1262,7 @@ class Store:
                 if stage == "processing" and cli:
                     return self._admin(row)
                 target, status = "processing", "confirmed"
-            elif action in ("submitted", "hold"):
+            elif action in ("prepare", "submitted", "hold"):
                 fulfillment = db.execute("SELECT claimed_at FROM fulfillments WHERE order_id=?", (order_id,)).fetchone()
                 if stage != "processing" or not fulfillment or fulfillment[0] is None:
                     raise ValueError("work state requires a submitted paid membership order in processing")
@@ -1343,6 +1429,7 @@ class Store:
                     item["accountTarget"] = target_choices[item["orderId"]]
                 if user_id is None and item["stage"] in ("processing", "done"):
                     item.update(self._operator_fields(db, item["orderId"], item["stage"], events=operator_events))
+                    item.update(self._execution_fields(db, item["orderId"]))
                 if admin and user_id is None:
                     snapshot = db.execute("SELECT data FROM order_profit_snapshots WHERE order_id=?", (item["orderId"],)).fetchone()
                     if snapshot:
@@ -1712,9 +1799,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             fields(value, ("wechat", "email"))
             store.set_contact(value["wechat"], value["email"], user["username"])
         elif route == "manage":
-            fields(value, ("orderId", "action"), ("amount", "value", "expectedOperator"))
+            fields(value, ("orderId", "action"), ("amount", "value", "expectedOperator", "revision", "channel", "verified", "receipt", "reason"))
             action = value["action"]
-            if not isinstance(action, str) or action not in ("quote", "paylink", "paid", "reopen", "confirmed", "done", "submitted", "hold", "takeover", "cancelled", "resolve", "recheck"):
+            if not isinstance(action, str) or action not in ("quote", "paylink", "paid", "reopen", "confirmed", "prepare", "done", "submitted", "hold", "takeover", "cancelled", "resolve", "recheck"):
                 raise PortalError(400, "invalid_action")
             if not isinstance(value["orderId"], str):
                 raise PortalError(400, "invalid_request")
@@ -1723,6 +1810,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 allowed.add("expectedOperator")
                 if value.get("expectedOperator") is not None and not isinstance(value["expectedOperator"], str):
                     raise PortalError(400, "invalid_request")
+            if action in ("prepare", "submitted", "hold", "done", "takeover"):
+                allowed.update({"prepare": {"revision", "channel", "verified"},
+                    "submitted": {"revision", "receipt"}, "hold": {"revision", "reason"},
+                    "done": set(), "takeover": set()}[action])
+                # Completion and takeover retain ordinary-order compatibility.
+                # The store enforces a revision for membership execution.
+                if action in ("done", "takeover") and "revision" in value:
+                    allowed.add("revision")
             if set(value) != allowed:
                 raise PortalError(400, "invalid_fields")
             if action == "recheck":
@@ -1732,9 +1827,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     store.quote(value["orderId"], value["amount"], user["username"])
                 else:
                     store.mutate(value["orderId"], action, value.get("amount"), value.get("value"), user["username"],
-                                 expected_operator=value.get("expectedOperator"))
+                                 expected_operator=value.get("expectedOperator"), revision=value.get("revision"),
+                                 channel=value.get("channel"), verified=value.get("verified"),
+                                 receipt=value.get("receipt"), reason=value.get("reason"))
             except sqlite3.IntegrityError:
                 raise PortalError(409, "request_conflict") from None
+            item = next((item for item in store.portal_orders() if item["orderId"] == value["orderId"]), None)
+            if item and "execution" in item:
+                return self.send_json(200, {"ok": True, "execution": item["execution"]})
         return self.send_json(200, {"ok": True})
 
 

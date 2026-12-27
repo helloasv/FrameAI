@@ -131,6 +131,7 @@ class PricingTests(StoreFixture, unittest.TestCase):
         with self.store.connection() as db:
             for table in ('order_profit_snapshots', 'private_regional_costs', 'private_pricing_settings'):
                 db.execute('DROP TABLE '+table)
+            db.execute('DROP TABLE IF EXISTS order_execution')
             db.execute('PRAGMA user_version=7')
             tables = [r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")]
             before = {table: [tuple(r) for r in db.execute('SELECT * FROM '+table)] for table in tables}

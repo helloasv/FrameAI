@@ -15,6 +15,8 @@ with tempfile.TemporaryDirectory(prefix='frameai-checkout-') as temp:
     store=booking.Store(pathlib.Path(temp)/'private'/'orders.sqlite3')
     for index,service in enumerate(booking.SERVICE_IDS):
         store.set_price(service,101+index)
+    with store.connection() as db:
+        db.execute("INSERT INTO portal_users VALUES (1,'synthetic_staff','staff@example.invalid','staff','unused','unused',0)")
     server=booking.BookingServer(store,port=0)
     thread=threading.Thread(target=server.serve_forever,daemon=True)
     thread.start()
@@ -29,7 +31,14 @@ with tempfile.TemporaryDirectory(prefix='frameai-checkout-') as temp:
                     break
                 if op=='show': result=store.show(command['id'])
                 elif op=='queue': result=store.orders(100,queue=True)
-                elif op=='mutate': result=store.mutate(command['id'],command['action'],command.get('amount'),command.get('value'))
+                elif op=='mutate':
+                    oid,action,actor=command['id'],command['action'],'synthetic_staff'
+                    with store.connection() as db:
+                        membership=bool(store._execution_fields(db,oid))
+                    if membership and action=='done':
+                        store.mutate(oid,'prepare',actor=actor,revision=0,channel='manual',verified=True)
+                        store.mutate(oid,'submitted',actor=actor,revision=1,receipt='REF1'+oid[:8])
+                    result=store.mutate(oid,action,command.get('amount'),command.get('value'),actor=actor,revision=2 if membership and action=='done' else None)
                 else: raise ValueError('unsupported test operation')
                 print(json.dumps({'result':result}),flush=True)
             except Exception as error:

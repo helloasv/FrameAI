@@ -146,6 +146,7 @@ async function scenario() {
     workbench=mountAdmin(admin("#admin"),{fetch:staff.fetch});
     await workbench.ready;
     assert.equal(admin("#settings").hidden,true,"actual staff cannot edit admin settings");
+    assert.equal(admin("#ops-desk").hidden,false,"recharge console is the default staff workspace");
     browser=new JSDOM(html("index.html"),{url:origin+"/?service=chatgpt-plus#catalog",pretendToBeVisual:true});
     const {window}=browser;
     window.fetch=buyer.fetch;
@@ -243,13 +244,14 @@ async function scenario() {
     assert.equal(await stage(),"paid");
     await workbench.refresh();
     assert.equal(notifications.length,before+1);
+    await until(()=>admin('#ops-ticket[data-state="paid"]'),"automatically select the first actionable paid order");
     admin('[aria-label="查看订单 '+id+'"]').click();
     const merchantOrder = (await staff.api("queue")).items[0].merchantOrder;
     assert.match(merchantOrder,/^[1-9][0-9]{31}$/);
     assert.ok(admin("#detail").textContent.includes(merchantOrder));
     assert.equal(new URLSearchParams(payment.query).get("out_trade_no"),merchantOrder);
     assert.match(admin("#detail").textContent,/美国/);
-    assert.ok(admin("#detail").textContent.includes("开始人工办理"),"verified paid order is ready for staff");
+    assert.ok(admin("#detail").textContent.includes("转到充值台"),"order detail directs real work to the recharge console");
     await until(()=>el('[data-stage="paid"]')&&idle(),"automatic status refresh");
     assert.ok(!el("#qr")&&!el('[data-go="pay"]'));
     const claimed=await buyer.api("status",{orderId:id,action:"read"});
@@ -271,26 +273,56 @@ async function scenario() {
     await workbench.refresh();
     assert.equal(notifications.length,before+2,"no repeated alerts on refresh");
     assert.ok(!JSON.stringify(notifications).includes("@example.invalid"));
-    const action = label => Array.from(desk.window.document.querySelectorAll("#detail button")).find(b=>b.textContent===label);
-    for(const [label,next] of [["开始人工办理","processing"],["记录渠道已提交","processing"],["标记异常","processing"],["确认已实际交付","done"]]){
-      await until(()=>action(label),"staff "+label);
-      action(label).click();
+    const receipt="FX12345678";
+    const action = name => admin('#ops-ticket [data-op="'+name+'"]');
+    async function operate(name,state,internal) {
+      await until(()=>action(name) && !action(name).disabled,"enabled staff action "+name);
+      action(name).click();
+      await until(()=>admin("#confirm-yes") && !admin("#confirm-yes").disabled,"staff confirmation "+name);
       admin("#confirm-yes").click();
-      await until(()=>!action(label),"staff accepted "+label);
+      await until(()=>admin('#ops-ticket[data-state="'+state+'"]'),"staff accepted "+name);
+      const next=state==="done"?"done":"processing";
       assert.equal(await stage(),next);
       const progress=(await staff.api("queue")).items.find(x=>x.orderId===id);
-      const internal=({ "开始人工办理":"claimed", "记录渠道已提交":"submitted", "标记异常":"hold", "确认已实际交付":"done" })[label];
       assert.equal(progress.workState,internal);
       assert.ok(progress.operator);
+      if(["submitted","hold","done"].includes(state)) assert.equal(progress.execution.receipt,receipt,"original channel receipt persists");
       const publicOrder=(await buyer.api("orders")).items.find(x=>x.orderId===id);
       assert.equal(publicOrder.stage,next);
-      assert.ok(!("operator" in publicOrder) && !("workState" in publicOrder));
+      assert.ok(!("operator" in publicOrder) && !("workState" in publicOrder) && !("execution" in publicOrder));
+      assert.ok(!JSON.stringify(publicOrder).includes(receipt),"buyer cannot read the internal channel receipt");
+      const publicStatus=await buyer.api("status",{orderId:id,action:"read"});
+      assert.ok(!("execution" in publicStatus) && !JSON.stringify(publicStatus).includes(receipt));
       el('[data-go="refresh"]').click();
       await until(()=>el('[data-stage="'+next+'"]')&&idle(),"buyer sees "+next);
     }
+    await operate("confirmed","ready","claimed");
+    const verified=admin("#ops-verified");
+    assert.ok(verified && !verified.disabled,"staff must explicitly verify eligibility");
+    verified.checked=true;
+    verified.dispatchEvent(new desk.window.Event("change",{bubbles:true}));
+    await operate("prepare","started","claimed");
+    function enterReceipt() {
+      const input=admin("#ops-receipt");
+      assert.ok(input && !input.disabled,"channel receipt is entered in the recharge console");
+      input.value=receipt;
+      input.dispatchEvent(new desk.window.Event("input",{bubbles:true}));
+    }
+    enterReceipt();
+    await operate("submitted","submitted","submitted");
+    await operate("hold","hold","hold");
+    const held=(await staff.api("queue")).items.find(x=>x.orderId===id);
+    assert.equal(held.execution.reason,"unknown","default hold reason requires checking the original transaction");
+    assert.equal(held.execution.receipt,receipt);
+    enterReceipt();
+    await operate("submitted","submitted","submitted");
+    await operate("done","done","done");
     await callback(payment.query,true);
     assert.equal(await stage(),"done");
-    assert.deepEqual(await request({op:"counts",id}),{orders:1,amount:"180.00",events:{...(balance?{zpay_balance:1,zpay_retry:1}:{}),payment_verified:1,auto_submit:1,target_same:1,confirmed:1,submitted:1,hold:1,done:1}});
+    const completed=(await staff.api("queue")).items.find(x=>x.orderId===id);
+    assert.equal(completed.execution.receipt,receipt,"payment replay preserves the completed channel transaction");
+    assert.equal(completed.execution.state,"done");
+    assert.deepEqual(await request({op:"counts",id}),{orders:1,amount:"180.00",events:{...(balance?{zpay_balance:1,zpay_retry:1}:{}),payment_verified:1,auto_submit:1,target_same:1,confirmed:1,prepare:1,submitted:2,hold:1,done:1}});
     const stale=await buyer.api("purchase",{...sent[0],requestId:randomUUID(),expectedPrice:150,selection:{...sent[0].selection,region:"default"}},409);
     assert.equal(stale.error,"price_changed");
     const fallback=await buyer.api("purchase",{...sent[0],requestId:randomUUID()},201);

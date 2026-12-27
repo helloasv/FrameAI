@@ -373,12 +373,17 @@ async function main() {
       for (const [action, value] of [
         ["paid", "paid"],
         ["confirmed", "processing"],
+        ["prepare", "processing"],
+        ["submitted", "processing"],
         ["done", "done"],
       ]) {
         await staffB.api("manage", {
           orderId: order.orderId,
           action,
           ...(action === "paid" ? { amount: price } : {}),
+          ...(action === "prepare" ? { revision:0, verified:true, channel:"manual" } : {}),
+          ...(action === "submitted" ? { revision:1, receipt:"REF000"+orderIds.length } : {}),
+          ...(action === "done" ? { revision:2 } : {}),
         });
         await refresh(value);
         if (action === "paid") {

@@ -235,7 +235,7 @@ class OfferTests(StoreFixture, unittest.TestCase):
         self.assertEqual(self.progress(order_id)["fulfillment"]["claimState"], "unpaid")
         with self.assertRaises(booking.OrderNotFound):
             self.store.claim(1, order_id, dummy)
-        for action in ("paid", "confirmed", "done"):
+        for action in ("paid", "confirmed"):
             with self.assertRaises(ValueError):
                 self.store.mutate(order_id, action, 180)
         self.store.mutate(order_id, "paylink", 180, "https://qr.alipay.com/synthetic_offer")
@@ -246,7 +246,7 @@ class OfferTests(StoreFixture, unittest.TestCase):
         code = ready["cdk"]
         self.assertEqual(ready["claimState"], "ready")
         self.assertIsNone(ready["claimedAt"])
-        for action in ("confirmed", "done"):
+        for action in ("confirmed",):
             with self.assertRaises(ValueError):
                 self.store.mutate(order_id, action)
         for bad in (None, "bad", code.lower()):
@@ -258,11 +258,13 @@ class OfferTests(StoreFixture, unittest.TestCase):
         self.assertEqual(self.progress(order_id)["fulfillment"]["cdk"], code)
         self.assertEqual(self.store.claim(1, order_id, code), {"ok": True})
         claimed = self.progress(order_id)["fulfillment"]["claimedAt"]
-        for action in ("confirmed", "done"):
+        for action in ("confirmed",):
             self.store.mutate(order_id, action)
             self.assertEqual(self.store.claim(1, order_id, code), {"ok": True})
         self.assertEqual(self.progress(order_id)["fulfillment"]["claimedAt"], claimed)
-        self.assertEqual(self.progress(order_id)["stage"], "done")
+        self.assertEqual(self.progress(order_id)["stage"], "processing")
+        with self.assertRaises(booking.PortalError):
+            self.store.mutate(order_id, "done")
 
     def test_concurrent_owner_claims_issue_one_audit_and_keep_key_out_of_queues(self):
         order_id, code = self.paid_order()
@@ -344,7 +346,8 @@ class OfferTests(StoreFixture, unittest.TestCase):
         self.store.mutate(order_id, "paid", 180)
         self.assertEqual(self.assert_auto_submitted(order_id), original)
         self.store.mutate(order_id, "confirmed")
-        self.store.mutate(order_id, "done")
+        with self.assertRaises(booking.PortalError):
+            self.store.mutate(order_id, "done")
         self.assertEqual(self.assert_auto_submitted(order_id), original)
 
     def test_gateway_auto_submit_requires_verification_and_handles_concurrent_callbacks(self):
@@ -374,6 +377,7 @@ class OfferTests(StoreFixture, unittest.TestCase):
         order_id, code = self.paid_order()
         with self.store.connection() as db:
             db.execute("ALTER TABLE fulfillments DROP COLUMN auto_submit")
+            db.execute('DROP TABLE IF EXISTS order_execution')
             db.execute("PRAGMA user_version=6")
             tables = [row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")]
             columns = {table: [row[1] for row in db.execute("PRAGMA table_info(" + table + ")")] for table in tables}
@@ -428,6 +432,7 @@ class OfferTests(StoreFixture, unittest.TestCase):
             for table in ("fulfillments", "regional_prices", "membership_offers"):
                 db.execute("DROP TABLE " + table)
             db.execute("ALTER TABLE payment_intents DROP COLUMN provider")
+            db.execute('DROP TABLE IF EXISTS order_execution')
             db.execute("PRAGMA user_version=5")
             tables = [row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")]
             columns = {table: [row[1] for row in db.execute("PRAGMA table_info(" + table + ")")] for table in tables}

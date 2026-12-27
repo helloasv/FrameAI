@@ -124,7 +124,9 @@ async function scenario() {
     openOrder();
     assert.ok(!admin("#paid-form")&&!admin("#paylink-form"));
     await staff.api("manage",{orderId:id,action:"confirmed"});
-    await staff.api("manage",{orderId:id,action:"done"});
+    await staff.api("manage",{orderId:id,action:"prepare",revision:0,channel:"manual",verified:true});
+    await staff.api("manage",{orderId:id,action:"submitted",revision:1,receipt:"SYNTHETIC001"});
+    await staff.api("manage",{orderId:id,action:"done",revision:2});
     await callback(payment.body,true);
     assert.equal(await stage(),"done");
     assert.equal((await request({op:"counts",id})).verified,1);

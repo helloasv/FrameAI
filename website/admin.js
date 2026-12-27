@@ -66,7 +66,7 @@ const validFulfillment = (f, total) =>
 const needsRecharge = (o) => o.stage === "paid";
 const guidance = (o) => ["registration-help", "install", "setup"].includes(o.service);
 const workLabels = { claimed: "已接单", submitted: "已提交渠道", hold: "异常待核实", done: "已交付" };
-const deliveryActions = new Set(["confirmed", "submitted", "hold", "takeover", "done"]);
+const deliveryActions = new Set(["confirmed", "prepare", "submitted", "hold", "takeover", "done"]);
 const canWork = (o, user) => o.stage === "processing" && !!o.operator && o.operator === user.username;
 const stageLabel = (o) =>
   needsRecharge(o)
@@ -93,6 +93,9 @@ const errors = {
   rate_limited: "操作频繁，请稍后重试。",
   conflict: "订单状态已变化，请刷新后核对。",
   invalid_request: "请检查填写内容与订单状态。",
+  invalid_execution: "请检查办理方式、核对选项和渠道单号格式。",
+  execution_conflict: "进度已变化。请先查原交易，勿重复充值。",
+  receipt_conflict: "此渠道单号已用于其他工单，请核对原交易。",
   pricing_changed: "定价已被其他操作更新。草稿仍保留，请重新载入后核对，不能覆盖旧版本。",
 };
 
@@ -134,6 +137,59 @@ const validPricing = (data) => {
   });
 };
 
+// The queue suggests work. Only a server-confirmed transition can change a live job.
+const reasonNames = {
+  unknown: "结果待核实", balance: "渠道余额不足", account: "账号待核对",
+  region: "地区不匹配", rejected: "渠道未受理",
+};
+const channelNames = { manual: "人工办理", partner: "授权合作渠道" };
+const specFor = (o) => [products.get(o.service),
+  o.fulfillment?.region && o.fulfillment.region !== "default" ? regionLabel(o.fulfillment.region) : "",
+  purposes[o.fulfillment?.purpose]].filter(Boolean).join(" · ");
+const serialPattern = /^(?!.*(?:sk[-_]|token|secret|password|bearer|session|cookie|api[-_]?key))(?=.*[0-9])[a-z0-9][a-z0-9_-]{5,31}$/i;
+const isJob = (o) => o.fulfillment?.claimState === "claimed" && ["paid", "processing", "done"].includes(o.stage);
+const taskState = (o) => o.stage === "processing" ? o.execution?.state || "unavailable" : o.stage;
+
+function deskPriority(o, user) {
+  const state = taskState(o);
+  // Priority is independent of the amount, payment screenshots or how old the order is.
+  if (o.stage === "done") return ["done", "已交付", "gray", 10];
+  if (o.stage === "processing" && !canWork(o, user))
+    return ["others", o.operator ? "同事办理中" : "待接管", "gray", o.operator ? 9 : 4];
+  if (state === "hold") return ["issue", reasonNames[o.execution.reason] || "待核查", "red", 0];
+  if (state === "started") return ["mine", "待录回执", "blue", 1];
+  if (state === "submitted") return ["mine", "待验收", "blue", 2];
+  if (state === "ready") return ["mine", "待核对", "teal", 3];
+  if (isJob(o) && state === "paid")
+    return ["ready", o.accountTarget === "same" ? "可接单" : "待联系", o.accountTarget === "same" ? "teal" : "amber", o.accountTarget === "same" ? 5 : 6];
+  if (o.paymentState === "review" || o.stage === "reported") return ["issue", "待查款", "amber", 7];
+  return ["waiting", stageLabel(o), "gray", 8];
+}
+
+// A file is an untrusted suggestion only. No addresses, account credentials, amounts or
+// completion flags are imported. Require an exact two-column match against an active job.
+export function matchReceipts(csv, jobs, user) {
+  const lines = csv.replace(/^\uFEFF/, "").trim().split(/\r?\n/);
+  const invalid = () => { throw new Error("请使用「工单号,渠道单号」两列，最多 200 行。单号须唯一，且与已登记回执一致。"); };
+  if (lines.shift() !== "工单号,渠道单号" || !lines.length || lines.length > 200) invalid();
+  const available = new Map(jobs.filter((o) => isJob(o) && canWork(o, user) &&
+    ["started", "hold"].includes(taskState(o))).map(o => [o.orderId, o]));
+  const matches = new Map(), ids = new Set(), refs = new Set();
+  for (const line of lines) {
+    const [id, receipt, ...extra] = line.split(",");
+    if (!extra.length && receipt === "") continue;
+    if (extra.length || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id) ||
+        !receipt || !serialPattern.test(receipt) || ids.has(id) || refs.has(receipt.toUpperCase())) invalid();
+    ids.add(id);
+    refs.add(receipt.toUpperCase());
+    const job = available.get(id);
+    if (!job) continue;
+    if (job.execution.receipt && job.execution.receipt !== receipt) invalid();
+    matches.set(id, { receipt, revision: job.execution.revision });
+  }
+  return matches;
+}
+
 export function mountAdmin(root, options = {}) {
   const doc = root.ownerDocument,
     win = doc.defaultView;
@@ -168,6 +224,500 @@ export function mountAdmin(root, options = {}) {
     if (cls) n.className = cls;
     return n;
   };
+  // Keep the work surface mounted across 15s polls. Never reuse a draft on
+  // another order, another assignee, or a newer revision of the same job.
+  let desk;
+  function setupDesk() {
+    const nav = el("nav", undefined, "ops-nav");
+    nav.setAttribute("aria-label", "工作台导航");
+    const surface = el("section");
+    surface.id = "ops-desk";
+    surface.innerHTML = `
+      <div class="ops-toolbar">
+        <div><strong id="ops-summary">正在读取订单</strong><small id="ops-hint"></small></div>
+        <div class="ops-tools">
+          <button id="ops-demo-toggle" type="button">演练一单</button>
+          <button id="ops-next" type="button" class="primary">下一笔待办 →</button>
+        </div>
+      </div>
+      <div class="ops-demo" hidden>
+        <strong>演练模式</strong><span>仅限虚构订单 · 不发起付款或充值</span>
+        <button id="ops-reset" type="button">重新演练</button>
+      </div>
+      <div class="ops-layout">
+        <aside class="ops-rail" aria-label="充值队列">
+          <div class="ops-find"><input type="search" id="ops-search" placeholder="搜索商品、邮箱、订单或回执" aria-label="搜索充值任务" autocomplete="off"></div>
+          <div class="ops-tabs" role="group" aria-label="任务筛选"></div>
+          <div class="ops-list"></div>
+        </aside>
+        <article class="ops-ticket" id="ops-ticket" aria-label="办理单"></article>
+      </div>
+      <details id="ops-batch" class="ops-more">
+        <summary>批量匹配渠道回执</summary>
+        <p>仅在本机读取两列 CSV，匹配你正在办理的工单。核实后逐单保存。请勿上传原始账单。</p>
+        <div class="ops-tools">
+          <button id="ops-export" type="button">导出我的待回填单号</button>
+          <label>导入工单号与渠道单号 <input id="ops-file" type="file" accept=".csv,text/csv"></label>
+          <button id="ops-clear" type="button">清空匹配</button>
+        </div>
+        <p id="ops-matched" role="status"></p>
+      </details>`;
+    q(".intro").after(nav);
+    q("#poll-note").after(surface);
+    const ticket = q("#ops-ticket"), list = q(".ops-list"), input = q("#ops-search");
+    let active = null, lane = "open", last = "", cardsKey = "", sample = null, suggested = new Map();
+    let previousView = "desk", liveSelection = null, fileVersion = 0, pinned = false;
+    const btn = (text, run, cls) => {
+      const b = el("button", text, cls);
+      b.type = "button";
+      b.addEventListener("click", run);
+      return b;
+    };
+    const line = (...nodes) => {
+      const n = el("div", undefined, "ops-line");
+      n.append(...nodes);
+      return n;
+    };
+    const badge = (text, tone) => {
+      const n = el("span", text, "ops-badge");
+      n.dataset.tone = tone;
+      return n;
+    };
+    const copy = (label, text) => {
+      const b = btn(label, async () => {
+        try {
+          await win.navigator.clipboard.writeText(text);
+          b.textContent = "已复制";
+          win.setTimeout(() => { b.textContent = label; }, 1600);
+        } catch {
+          const fallback = el("code", text, "ops-handoff");
+          b.replaceWith(fallback);
+        }
+      }, "ops-link");
+      return b;
+    };
+    const icons = {
+      desk: "M4 5h16v14H4z M4 10h16 M10 10v9",
+      orders: "M8 5h12M8 12h12M8 19h12M4 5h.1M4 12h.1M4 19h.1",
+      pricing: "M3 18l7-8 4 4 7-9M14 5h7v7",
+      settings: "M3 7h4m5 0h9M3 17h9m5 0h4M7 5h5v4H7zM12 15h5v4h-5z",
+    };
+    const titles = { desk: "充值台", orders: "订单与客服", pricing: "定价与利润", settings: "管理设置" };
+    function view(name) {
+      if (name !== "desk" && sample) demo(false);
+      if (name === "pricing" && root.dataset.view !== "pricing") previousView = root.dataset.view || "desk";
+      root.dataset.view = name;
+      surface.hidden = name !== "desk";
+      q(".intro h1").textContent = titles[name];
+      q(".intro .muted").hidden = name !== "orders";
+      for (const b of nav.querySelectorAll("button")) b.setAttribute("aria-pressed", String(b.dataset.viewTo === name));
+      if (name === "settings") q("#settings").open = true;
+      if (name !== "pricing" && q("#pricing-panel")) {
+        q("#pricing-panel").hidden = true;
+        q("#pricing-entry").setAttribute("aria-expanded", "false");
+      }
+      if (name === "desk") draw();
+    }
+    for (const name of Object.keys(titles)) {
+      if (["settings", "pricing"].includes(name) && user.role !== "admin") continue;
+      const b = name === "pricing" ? q("#pricing-entry") : btn(titles[name], () => view(name));
+      b.dataset.viewTo = name;
+      const icon = doc.createElementNS("http://www.w3.org/2000/svg", "svg");
+      icon.setAttribute("viewBox", "0 0 24 24");
+      icon.setAttribute("aria-hidden", "true");
+      icon.setAttribute("fill", "none");
+      icon.setAttribute("stroke", "currentColor");
+      icon.setAttribute("stroke-width", "1.8");
+      icon.setAttribute("stroke-linecap", "round");
+      icon.setAttribute("stroke-linejoin", "round");
+      const path = doc.createElementNS(icon.namespaceURI, "path");
+      path.setAttribute("d", icons[name]);
+      icon.append(path);
+      b.prepend(icon);
+      nav.append(b);
+    }
+    const synced = el("span", "正在同步", "ops-sync");
+    synced.title = "每 15 秒刷新一次。请保持页面打开以接收提醒。";
+    nav.append(synced);
+    const filters = { open: "待办", ready: "待接", mine: "在办", issue: "异常", waiting: "等待中", others: "同事", done: "已交付" };
+    for (const [key, label] of Object.entries(filters)) {
+      const b = btn(label, () => {
+        lane = key;
+        pinned = false;
+        active = null;
+        input.value = "";
+        draw();
+      });
+      b.dataset.lane = key;
+      b.append(el("b", "0"));
+      q(".ops-tabs").append(b);
+    }
+    const source = () => sample ? [sample] : items.filter(o =>
+      !!o.fulfillment && !["cancelled", "legacy_done", "legacy_confirmed"].includes(o.stage));
+    const attention = (o) => ["ready", "mine", "issue"].includes(deskPriority(o, user)[0]);
+    const ordered = () => source().sort((a,b) => deskPriority(a, user)[3] - deskPriority(b, user)[3] ||
+      (a.fulfillment.claimedAt || a.createdAt) - (b.fulfillment.claimedAt || b.createdAt) ||
+      a.orderId.localeCompare(b.orderId));
+    function choose(id) {
+      active = id;
+      pinned = true;
+      lane = "open";
+      input.value = "";
+      view("desk");
+      list.querySelector('[aria-pressed="true"]')?.scrollIntoView?.({ block: "nearest" });
+      if (win.matchMedia?.("(max-width: 780px)").matches) ticket.scrollIntoView?.({ block: "start" });
+    }
+    function next() {
+      const jobs = ordered().filter(attention);
+      const index = jobs.findIndex(o => o.orderId === active);
+      const pick = jobs[index + 1] || jobs[0];
+      if (pick) choose(pick.orderId);
+      else { active = null; pinned = false; lane = "open"; input.value = ""; draw(); }
+    }
+    function showOrder(o) {
+      if (dirty && selected !== o.orderId) {
+        view("orders");
+        message("先保存订单编辑，或放弃编辑后重新打开。");
+        return;
+      }
+      view("orders");
+      selected = o.orderId;
+      filter = "all";
+      search = o.orderId;
+      q("#search").value = search;
+      q("#filter").value = filter;
+      renderList();
+      if (!dirty) renderDetail(o);
+      q(".workspace").scrollIntoView?.({ block: "start" });
+    }
+    function demo(on) {
+      fileVersion++;
+      if (on && !sample) liveSelection = { active, lane, pinned, search: input.value };
+      sample = on ? {
+        orderId: "DEMO-001", service: "chatgpt-plus", stage: "paid", price: 123,
+        accountTarget: "same", email: "demo@example.invalid", createdAt: Math.floor(Date.now()/1000),
+        fulfillment: { region: "PH", purpose: "renew", claimState: "claimed" },
+      } : null;
+      q(".ops-demo").hidden = !on;
+      q("#ops-batch").hidden = on;
+      q("#ops-demo-toggle").textContent = on ? "退出演练" : "演练一单";
+      active = on ? sample.orderId : liveSelection?.active;
+      lane = on ? "open" : liveSelection?.lane || "open";
+      pinned = on || !!liveSelection?.pinned;
+      input.value = on ? "" : liveSelection?.search || "";
+      last = "";
+      draw();
+    }
+    q("#ops-demo-toggle").onclick = () => demo(!sample);
+    q("#ops-reset").onclick = () => demo(true);
+    q("#ops-next").onclick = next;
+    input.oninput = () => { active = null; pinned = false; draw(); };
+    q("#queue-demo-toggle").onclick = () => { view("desk"); demo(true); };
+    function matchable() {
+      return items.filter(o => isJob(o) && canWork(o, user) && ["started","hold"].includes(taskState(o))
+        && /^[0-9a-f-]{36}$/.test(o.orderId));
+    }
+    q("#ops-export").onclick = () => {
+      const jobs = matchable();
+      if (!jobs.length || sample) return message("没有需要回填的工单。");
+      if (jobs.length > 200) return message("请先处理部分待回填单，单次最多可导出 200 笔。", true);
+      const text = "\uFEFF工单号,渠道单号\r\n" + jobs.slice(0,200).map(o => o.orderId + "," + (o.execution.receipt || "")).join("\r\n");
+      const url = win.URL.createObjectURL(new win.Blob([text], { type: "text/csv;charset=utf-8" }));
+      const a = el("a"); a.download = "FrameAI-receipts.csv"; a.href = url; a.click();
+      win.setTimeout(() => win.URL.revokeObjectURL(url), 1000);
+    };
+    q("#ops-file").onchange = async (e) => {
+      const f = e.target.files[0], version = ++fileVersion;
+      e.target.value = "";
+      if (!f || sample) return;
+      suggested.clear();
+      draw();
+      try {
+        if (f.size > 32768 || !/\.csv$/i.test(f.name)) throw new Error("请选择 32 KB 以内的 CSV 文件。");
+        const text = await f.text();
+        if (!surface.isConnected || sample || version !== fileVersion) return;
+        suggested = matchReceipts(text, items, user);
+        q("#ops-matched").textContent = "匹配 " + suggested.size + " 笔。打开对应工单，核实后保存。";
+        if (suggested.size) { last = ""; choose(suggested.keys().next().value); }
+      } catch (error) {
+        if (surface.isConnected && version === fileVersion) q("#ops-matched").textContent = error.message;
+      }
+    };
+    q("#ops-clear").onclick = () => {
+      fileVersion++;
+      suggested.clear();
+      last = "";
+      q("#ops-matched").textContent = "";
+      draw();
+    };
+    function draw() {
+      if (!user || !surface.isConnected) return;
+      const jobs = ordered();
+      for (const [id, s] of suggested) {
+        if (!items.some(o => o.orderId === id && canWork(o,user) && o.execution?.revision === s.revision))
+          suggested.delete(id);
+      }
+      const count = group => jobs.filter(o => deskPriority(o,user)[0] === group).length;
+      const amount = jobs.filter(attention).length;
+      q("#ops-summary").textContent = amount ? count("ready") + " 笔待接 · " + count("mine") + " 笔在办 · " + count("issue") + " 笔异常" : "当前没有可办理的充值";
+      q("#ops-hint").textContent = sample ? "演练单与真实队列隔离" :
+        amount ? "优先处理异常与未办完的工单，同类按先后排序" : "收款核实后自动排队";
+      q("#ops-next").hidden = !amount || !!sample;
+      const calls = items.filter(o => o.supportRequested || (!o.fulfillment && !terminal(o))).length +
+        q("#consultations").querySelectorAll(".consultation").length;
+      const ordersTab = q('[data-view-to="orders"]');
+      let countTag = ordersTab.querySelector("b");
+      if (!countTag) { countTag = el("b"); ordersTab.append(countTag); }
+      countTag.textContent = calls ? String(calls) : "";
+      countTag.hidden = !calls;
+      const matches = (o, group) => group === "open" ? !terminal(o) : deskPriority(o,user)[0] === group;
+      for (const b of q(".ops-tabs").children) {
+        b.querySelector("b").textContent = jobs.filter(o=>matches(o,b.dataset.lane)).length;
+        b.setAttribute("aria-pressed", String(lane === b.dataset.lane));
+      }
+      const needle = input.value.trim().toLowerCase();
+      const visible = jobs.filter(o => matches(o,lane) &&
+        [o.orderId, o.email, specFor(o), o.execution?.receipt].join(" ").toLowerCase().includes(needle));
+      const held = pinned && jobs.find(o => o.orderId === active);
+      if (!held) pinned = false;
+      if (held && !visible.includes(held)) visible.unshift(held);
+      const current = held || visible[0];
+      active = current?.orderId || null;
+      const key = JSON.stringify([active, visible.map(o => [o.orderId,o.service,o.stage,o.price,o.accountTarget,
+        o.supportRequested,o.operator,o.execution?.revision,o.paymentState,o.fulfillment?.claimState,suggested.has(o.orderId)])]);
+      if (cardsKey !== key) {
+        cardsKey = key;
+        const scroll = list.scrollTop;
+        list.replaceChildren();
+        for (const o of visible) {
+          const [,tag,tone] = deskPriority(o, user);
+          const b = btn("", () => {
+            active = o.orderId;
+            pinned = true;
+            draw();
+            if (win.matchMedia?.("(max-width: 780px)").matches) ticket.scrollIntoView?.({block:"start"});
+          }, "ops-row");
+          b.setAttribute("aria-pressed", String(active === o.orderId));
+          const time = new Date(o.createdAt * 1000).toLocaleString("zh-CN", {month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit"});
+          b.append(line(el("strong",products.get(o.service)),el("b",money(o.price))),
+            line(el("span", [regions.get(o.fulfillment.region), purposes[o.fulfillment.purpose]].filter(Boolean).join(" · ")),el("time",time)),
+            line(badge(suggested.has(o.orderId) ? "回执待确认" : tag,tone), el("small", (o.supportRequested ? "客户求助 · " : "") + "#" + o.orderId.slice(0,8))));
+          list.append(b);
+        }
+        if (!visible.length) list.append(el("p", needle ? "没有匹配的工单" : "此队列已清空", "ops-empty"));
+        list.scrollTop = scroll;
+      }
+      const fingerprint = JSON.stringify([current, suggested.get(active), sample !== null, needle && !current]);
+      if (fingerprint === last) return;
+      last = fingerprint;
+      ticket.replaceChildren();
+      ticket.dataset.state = current ? taskState(current) : "empty";
+      if (!current) {
+        const empty = el("div",undefined,"ops-empty");
+        empty.innerHTML = '<svg viewBox="0 0 48 48" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M6 26l6-15h24l6 15v11H6zM6 26h12l3 4h6l3-4h12M19 19l4 4 7-7"/></svg>';
+        empty.append(el("h2", needle ? "没有匹配结果" : "队列已处理完"),
+          el("p", needle ? "试试完整单号或联系邮箱。" : "这里显示会员充值，以及你需要跟进的订单。"));
+        if (lane !== "open" || needle) empty.append(btn("返回待办", next,"primary"));
+        else empty.append(btn("用模拟订单练习", () => demo(true),"primary"));
+        ticket.append(empty);
+        return;
+      }
+      renderTask(current);
+    }
+    function simulate(o, body) {
+      if (!sample || o !== sample) return;
+      const x = o.execution;
+      if (body.action === "confirmed") {
+        o.stage = "processing";
+        o.operator = user.username;
+        o.execution = {state:"ready",revision:0,receipt:"",channel:""};
+      } else if (body.action === "prepare") {
+        Object.assign(x,{state:"started",channel:body.channel});
+      } else if (body.action === "submitted") {
+        Object.assign(x,{state:"submitted",receipt:body.receipt,reason:""});
+      } else if (body.action === "hold") {
+        Object.assign(x,{state:"hold",reason:body.reason});
+      } else if (body.action === "done") {
+        o.stage = "done";
+        x.state = "done";
+      }
+      if (x) x.revision++;
+      draw();
+    }
+
+    function renderTask(o) {
+      const state = taskState(o), x = o.execution, own = canWork(o,user);
+      const [,tag,tone] = deskPriority(o,user);
+      const f = o.fulfillment, same = o.accountTarget === "same";
+      const paid = isJob(o), done = o.stage === "done";
+      const top = line(badge(tag,tone));
+      if (!sample) top.append(btn(o.supportRequested ? "处理客户求助 →" : "订单详情 →", () => showOrder(o),"ops-link"));
+      const product = el("div",undefined,"ops-product");
+      const img = el("img");
+      img.alt = "";
+      img.src = "/art/" + ({chatgpt:"chatgpt",claude:"claude",google:"google"}[o.service.split("-")[0]] || "tools") + ".webp";
+      const title = el("div");
+      title.append(el("h2",products.get(o.service)),el("p",[regions.get(f.region),purposes[f.purpose],paid ? "收款已核实" : stageLabel(o)].filter(Boolean).join(" · ")));
+      product.append(img, title, el("strong",money(o.price)));
+      const steps = el("ol",undefined,"ops-steps");
+      const index = done ? 5 : state === "submitted" && x.receipt ? 4 : ["started","hold","submitted"].includes(state) ? 3 : o.stage === "processing" ? 2 : paid ? 1 : 0;
+      ["收款","接单","核对账号","渠道办理","交付"].forEach((label,i)=>{
+        const li = el("li",label,i < index ? "done" : "");
+        if (i === index) li.setAttribute("aria-current","step");
+        steps.append(li);
+      });
+      const facts = el("div",undefined,"ops-facts");
+      function fact(label,value,copyValue) {
+        const n = el("div");
+        n.append(el("small",label),el("strong",value));
+        if (copyValue) n.append(copy("复制",copyValue));
+        facts.append(n);
+      }
+      fact(same ? "客户选用的下单邮箱" : x?.channel ? "联系邮箱 · 另行核对" : "联系邮箱 · 需另核对账号",o.email, o.email);
+      fact("经办人", o.operator || (o.stage === "processing" ? "待管理员接管" : "未接单"));
+      if (x?.legacy && !done) fact("历史工单","先核查原交易");
+      if (x?.channel) fact("办理方式",channelNames[x.channel] || "历史记录");
+      if (x?.receipt) fact("渠道单号",x.receipt,x.receipt);
+      const pane = el("section",undefined,"ops-action");
+      pane.dataset.tone = tone;
+      const tools = el("div",undefined,"ops-tools");
+      const tip = (heading,desc) => pane.append(el("h3",heading),el("p",desc));
+      const action = (name,label,explain,extra=()=>({}),cls="primary") => {
+        const b = btn(label, () => {
+          if (busy || pending || !b.isConnected || o.orderId !== active) return;
+          const body = { orderId:o.orderId, action:name, ...(name === "confirmed" ? {} : {revision:x?.revision}), ...extra() };
+          pinned = true;
+          if (sample) return simulate(o,body);
+          confirm("manage",body,explain + "\n" + specFor(o) + " · " + money(o.price) +
+            "\n工单 " + o.orderId + (body.receipt || x?.receipt ? "\n渠道单号 " + (body.receipt || x.receipt) : ""));
+        },cls);
+        b.dataset.op = name;
+        tools.append(b);
+        return b;
+      };
+      ticket.append(top,product,steps,facts,pane);
+      const contactText = "您好，您购买的 " + specFor(o) + " 已收款。请核对本人账号、订阅状态和账单地区。" +
+        (o.accountTarget ? "如需本人操作，我们会与您确认。" : "请在 FrameAI「我的订单」选择办理账号。") +
+        "请勿发送密码、验证码或登录信息。";
+      if (done) {
+        tip(sample ? "演练完成" : "充值已交付",sample ? "模拟流程已结束。没有发送真实订单或扣款。" : "原订单已同步完成状态。请勿再次充值。");
+        tools.append(sample ? btn("退出演练", () => demo(false),"primary") : btn("处理下一笔",next,"primary"));
+      } else if (!paid) {
+        const waiting = o.stage === "paid";
+        const check = o.stage === "reported" || o.paymentState === "review";
+        if (o.paymentIssue === "balance") tip("请管理员检查收款渠道",balanceNotice);
+        else tip(waiting ? "还没收到客户的办理确认" : check ? "先核实原交易" : "等待客户付款",
+          waiting ? "客户在原订单提交办理后，此单才能领取。" : check ? "请在订单中核对收款结果。确认收款前不能充值。" :
+          "收款核实后自动转入可接单队列。如果客户已付款，请查原单。");
+        if (automatic(o) && ["waiting","review"].includes(o.paymentState) && ["pending","awaiting_payment"].includes(o.stage)) {
+          tools.append(btn("核对原单收款", () => {
+            pinned = true;
+            confirm("manage",{orderId:o.orderId,action:"recheck"},
+              "向支付宝查询原交易。核实到账后自动核销，不会发起新扣款。\n" + specFor(o) + " · " + money(o.price) + "\n工单 " + o.orderId);
+          },"primary"));
+        } else tools.append(btn(check ? "去查款" : "查看原单",()=>showOrder(o),"primary"));
+        tools.append(btn("演练一单",()=>demo(true)));
+      } else if (o.stage === "paid") {
+        tip("可以接单",same ? "顾客已选下单邮箱。接单后核对套餐、地区与本人授权。" :
+          "接单后先联系客户确认办理账号。联系邮箱不能直接当作充值账号。");
+        action("confirmed","接单办理","由你负责这笔充值？接单后，同事可以看到经办人。");
+      } else if (!x) {
+        tip("正在核对执行记录","缺少有效的执行记录。请刷新工作台，核实结果前勿重复充值。");
+      } else if (!own) {
+        tip(o.operator ? o.operator + " 正在办理" : "需要管理员接管","接管前请联系原经办人，确认当前办理情况，避免重复充值。");
+        if (user.role === "admin") action("takeover","接管工单","已与原经办人核实并停止原操作？本次接管会保留原执行记录。",()=>({expectedOperator:o.operator ?? null}));
+      } else if (state === "ready") {
+        tip(same ? "核对办理账号与地区" : "先向顾客核实办理账号",
+          same ? "客户已选下单邮箱。请确认实际账号符合本次办理条件。" : "请用联系邮箱核对目标账号。登录和授权由用户本人完成。");
+        const route = el("label","办理方式");
+        const select = el("select"); select.id="ops-channel";
+        for (const [id,label] of Object.entries(channelNames)) {
+          const opt = el("option",label); opt.value = id; select.append(opt);
+        }
+        route.append(select);
+        const check = el("label",undefined,"ops-check");
+        const verified = el("input"); verified.type="checkbox"; verified.id="ops-verified";
+        check.append(verified,el("span","已向客户核对本人账号、授权、套餐及适用地区"));
+        pane.append(route,check);
+        const go = action("prepare","生成办理单","核对无误并锁定这笔办理单？这一步不会向渠道下单。",()=>({verified:verified.checked,channel:select.value}));
+        go.disabled = true;
+        verified.onchange = () => { go.disabled = !verified.checked; };
+        select.onchange = () => { verified.checked = false; go.disabled = true; };
+        tools.append(copy("复制核对话术",contactText));
+      } else if (state === "submitted" && x.receipt) {
+        tip("核查会员是否到账","已登记原渠道单号。请核实客户对应套餐已经生效，再确认交付。");
+        action("done","已到账，完成交付","确认已核实权益实际到账？提交后，顾客会看到已完成。");
+        tools.append(copy("复制验收话术","您好，您的 " + specFor(o) + " 已提交办理。请在本人账号查看订阅是否生效，如未到账请回复此消息。"));
+      } else if (["started","hold","submitted"].includes(state)) {
+        const reconcile = state !== "started";
+        const hints = {
+          balance: "先核查原交易是否扣款，联系管理员处理余额。请勿重复提交。",
+          account: "请与顾客核对目标账号并查看原交易。请勿索取登录信息。",
+          region: "请核对原账号适用地区与订单规格，不匹配时联系客户处理。",
+          rejected: "核实渠道的拒绝原因及扣款结果。未受理时不能确认交付。",
+        };
+        tip(reconcile ? "核对原渠道记录" : "办理单已锁定",
+          reconcile ? hints[x.reason] || "只查询原交易。核实已受理后登记原渠道单号，不要再次发起充值。" :
+          "在有权限的渠道人工办理一次，再把渠道单号填回这里。生成办理单不会自动充值。");
+        const packet = specFor(o) + "\n工单号 " + o.orderId;
+        if (!reconcile) pane.append(el("div",packet,"ops-handoff"), copy("复制办理单",packet));
+        const field = el("label",reconcile ? "原渠道单号" : "渠道单号");
+        const serial = el("input");
+        serial.id = "ops-receipt";
+        serial.autocomplete = "off";
+        serial.spellcheck = false;
+        serial.placeholder = "6–32 位业务编号，至少含一位数字";
+        const match = suggested.get(o.orderId);
+        if (match) {
+          serial.value = match.receipt;
+          pane.append(badge("已匹配回执 · 请核实","blue"));
+        }
+        field.append(serial);
+        pane.append(field,el("small","仅填业务单号。勿填卡号、验证码或登录凭据。"));
+        const save = action("submitted",reconcile ? "已核实原单，恢复验收" : "登记受理回执",
+          reconcile ? "确认已核实原交易受理，且异常已排除？" : "确认渠道已受理此单？登记回执后，仍需核实权益到账。",
+          ()=>({receipt:serial.value.trim()}));
+        serial.oninput = () => {
+          const value = serial.value.trim();
+          save.disabled = !serialPattern.test(value) || !!(x.receipt && value !== x.receipt);
+          serial.setAttribute("aria-invalid",String(!!value && save.disabled));
+        };
+        serial.oninput();
+        if (sample) tools.append(btn("模拟返回单号",()=>{serial.value=x.receipt || "DEMO123456";serial.oninput();}));
+      }
+      pane.append(tools);
+      if (own && ["started","submitted"].includes(state)) {
+        const problem = el("details",undefined,"ops-more");
+        problem.append(el("summary","遇到问题，暂停办理"));
+        const reason = el("select"); reason.id = "ops-reason";
+        reason.setAttribute("aria-label","异常原因");
+        for (const [id,name] of Object.entries(reasonNames)) {
+          const opt = el("option",name); opt.value=id; reason.append(opt);
+        }
+        const hold = action("hold","暂停并查原单","暂停办理并保留原交易，核实前不再充值？",()=>({reason:reason.value}),"ops-warn");
+        problem.append(reason,hold);
+        ticket.append(problem);
+      }
+      ticket.append(line(el("small","工单 " + o.orderId),copy("复制单号",o.orderId)));
+    }
+    ticket.addEventListener("input", () => { pinned = true; });
+    ticket.addEventListener("focusin", () => { pinned = true; });
+    view("desk");
+    return {
+      view, choose, draw,
+      closePrices: () => view(previousView),
+      sync: (ok) => {
+        synced.dataset.offline = String(!ok);
+        synced.textContent = ok ? "已同步 · " + new Date().toLocaleTimeString("zh-CN") : "同步中断 · 请刷新";
+        if (ok) draw();
+      },
+      restore: () => {
+        const verify = q("#ops-verified");
+        if (verify) verify.onchange();
+        q("#ops-receipt")?.oninput();
+      },
+    };
+  }
   async function api(endpoint, body = {}) {
     const version = generation;
     let r;
@@ -233,6 +783,8 @@ export function mountAdmin(root, options = {}) {
     identity.replaceChildren();
   }
   function clearAccess() {
+    desk = null;
+    delete root.dataset.view;
     generation++;
     catalogVersion++;
     refreshToken++;
@@ -358,7 +910,7 @@ export function mountAdmin(root, options = {}) {
     q(".workspace").before(consultations);
     const queuePanel = el("section", undefined, "panel recharge-queue");
     queuePanel.setAttribute("aria-labelledby", "queue-title");
-    queuePanel.innerHTML = '<div class="queue-heading"><div><h2 id="queue-title">收款与充值</h2><p class="note">核对到账后接单，交付后确认完成。</p></div><button id="queue-demo-toggle" type="button" aria-expanded="false" aria-controls="queue-demo">演练一单</button></div><div class="queue-filters" role="group" aria-label="收款与充值快捷筛选"><button type="button" data-queue="reported"><span>查账</span><strong data-queue-count="reported">0 笔</strong><small>付款上报 / 支付待查</small></button><button type="button" id="recharge-todo" data-queue="paid"><span>已收款 · 待办理</span><strong data-queue-count="paid">0 笔</strong><small>核对商品后领取办理</small></button><button type="button" data-queue="processing"><span>办理中</span><strong data-queue-count="processing">0 笔</strong><small>含渠道待确认和异常</small></button><button type="button" data-queue="done"><span>已完成</span><strong data-queue-count="done">0 笔</strong><small>交付已确认</small></button></div><p id="queue-hint" class="note queue-hint" role="status"></p><section id="queue-demo" class="queue-demo" aria-label="本地模拟订单演练" hidden><div class="queue-demo-heading"><strong>模拟订单 DEMO-001</strong><span class="badge">仅本地演练</span></div><p class="note">完全虚构的示例，不读取客户订单，不发起支付、充值或保存请求。</p><ol class="queue-demo-steps"><li>模拟到账</li><li>接单</li><li>已提交渠道</li><li>确认到账 / 交付</li></ol><p id="queue-demo-status" role="status" aria-live="polite"></p><div class="tools"><button id="queue-demo-next" class="primary" type="button">模拟到账</button><button id="queue-demo-reset" type="button">重置</button></div></section>';
+    queuePanel.innerHTML = '<div class="queue-heading"><div><h2 id="queue-title">收款与充值</h2><p class="note">核对到账后接单，交付后确认完成。</p></div><button id="queue-demo-toggle" type="button">演练一单</button></div><div class="queue-filters" role="group" aria-label="收款与充值快捷筛选"><button type="button" data-queue="reported"><span>查账</span><strong data-queue-count="reported">0 笔</strong><small>付款上报 / 支付待查</small></button><button type="button" id="recharge-todo" data-queue="paid"><span>已收款 · 待办理</span><strong data-queue-count="paid">0 笔</strong><small>核对商品后领取办理</small></button><button type="button" data-queue="processing"><span>办理中</span><strong data-queue-count="processing">0 笔</strong><small>含渠道待确认和异常</small></button><button type="button" data-queue="done"><span>已完成</span><strong data-queue-count="done">0 笔</strong><small>交付已确认</small></button></div><p id="queue-hint" class="note queue-hint" role="status"></p>';
     consultations.before(queuePanel);
     const completeOption = el("option", "已完成");
     completeOption.value = "done";
@@ -373,40 +925,6 @@ export function mountAdmin(root, options = {}) {
         renderList();
       });
     }
-    let demoStep = 0;
-    const demoLabels = ["模拟到账", "开始人工办理", "记录渠道已提交", "确认已实际交付"];
-    const demoMessages = [
-      "模拟订单 · ChatGPT Plus · 续费 1 个月。真实订单由系统查账并自动核销。",
-      "模拟款项已核销。这笔订单已进入「已收款 · 待办理」，请接单。",
-      "已由你接单。核对办理规格，在授权渠道提交一次后，记录进度。",
-      "渠道已受理。请等实际权益到账后再确认。若结果不明，在原单标记异常，避免重复充值。",
-      "演练已完成。客户可以在「我的订单」查看交付结果。",
-    ];
-    const renderDemo = () => {
-      q("#queue-demo-status").textContent = demoMessages[demoStep];
-      const next = q("#queue-demo-next");
-      next.textContent = demoLabels[demoStep] || "演练已完成";
-      next.disabled = demoStep === demoLabels.length;
-      for (const [index, step] of [...q(".queue-demo-steps").children].entries()) {
-        step.classList.toggle("complete", index < demoStep);
-        if (index === demoStep) step.setAttribute("aria-current", "step");
-        else step.removeAttribute("aria-current");
-      }
-    };
-    q("#queue-demo-toggle").addEventListener("click", () => {
-      const open = q("#queue-demo").hidden;
-      q("#queue-demo").hidden = !open;
-      q("#queue-demo-toggle").setAttribute("aria-expanded", String(open));
-    });
-    q("#queue-demo-next").addEventListener("click", () => {
-      demoStep = Math.min(demoStep + 1, demoLabels.length);
-      renderDemo();
-    });
-    q("#queue-demo-reset").addEventListener("click", () => {
-      demoStep = 0;
-      renderDemo();
-    });
-    renderDemo();
     renderIdentity();
     q("#filter").value = filter;
     q("#search").value = search;
@@ -443,8 +961,11 @@ export function mountAdmin(root, options = {}) {
         return;
       }
       await mutate(task.endpoint, task.body, task.success);
+      if (task.body.action === "confirmed" && items.some(o => o.orderId === task.body.orderId && isJob(o)))
+        desk?.choose(task.body.orderId);
     });
     if (user.role === "admin") setupSettings(data.contact);
+    desk = setupDesk();
     seen.clear();
     paidSeen.clear();
     baseline = false;
@@ -522,6 +1043,7 @@ export function mountAdmin(root, options = {}) {
       }
       if (endpoint === "manage" && deliveryActions.has(body.action)) {
         success = {
+          prepare: "办理单已锁定。请在渠道人工办理，保留业务单号。",
           confirmed: "已接单。请核对经办人和商品后办理。",
           takeover: "已接管。先和原经办人核对进度，避免重复办理。",
           submitted: "已记录提交，请核对原渠道结果。",
@@ -549,8 +1071,8 @@ export function mountAdmin(root, options = {}) {
       message(e.message + (updatingWork && user ? " 请核实经办人与当前状态，勿重复提交充值。" : ""), true);
     } finally {
       busy = false;
-      for (const b of root.querySelectorAll("button"))
-        b.disabled = b.id === "queue-demo-next" && q(".queue-demo-steps .complete:last-child") !== null;
+      for (const b of root.querySelectorAll("button")) b.disabled = false;
+      desk?.restore();
       for (const input of root.querySelectorAll("#pricing-panel input, #pricing-panel select")) input.disabled = false;
     }
   }
@@ -641,6 +1163,7 @@ export function mountAdmin(root, options = {}) {
       baseline = true;
       const previous = items.find((o) => o.orderId === selected);
       items = data.items;
+      desk?.sync(true);
       renderList();
       const order = items.find((o) => o.orderId === selected);
       if (!order && selected) {
@@ -652,7 +1175,7 @@ export function mountAdmin(root, options = {}) {
       } else if (
         order &&
         (force || previous?.operator !== order.operator || previous?.workState !== order.workState ||
-          previous?.accountTarget !== order.accountTarget ||
+          previous?.accountTarget !== order.accountTarget || previous?.execution?.revision !== order.execution?.revision ||
           (!dirty &&
             !q("#detail").contains(doc.activeElement) &&
             !q("dialog").open))
@@ -663,7 +1186,7 @@ export function mountAdmin(root, options = {}) {
         new Date().toLocaleTimeString("zh-CN") +
         "。关闭页面后不会通知。";
     } catch (e) {
-      if (!dead && token === refreshToken) message(e.message, true);
+      if (!dead && token === refreshToken) { desk?.sync(false); message(e.message, true); }
       return false;
     } finally {
       if (token === refreshToken) refreshing = false;
@@ -902,7 +1425,7 @@ export function mountAdmin(root, options = {}) {
           : membership
             ? "你已接单。核对客户授权、套餐与地区，在有权限的渠道办理，再记录提交结果。"
             : "你已接单。实际完成" + title + "后，请确认交付。";
-      if (membership && o.workState === "claimed") {
+      if (membership && o.workState === "claimed" && !o.execution) {
         const f = o.fulfillment;
         const summary = [products.get(o.service), regionLabel(f.region), purposes[f.purpose]].join(" · ");
         const prep = el("div", undefined, "channel-brief");
@@ -928,13 +1451,16 @@ export function mountAdmin(root, options = {}) {
         panel.append(prep);
       }
     }
+    if (membership && processing && own && o.execution && !terminal(o)) {
+      message.textContent = "在充值台查看核对记录、办理单和渠道回执。";
+    }
     if (membership && paid && !terminal(o) && !requiresClaim) {
       const info = el("div", undefined, "work-target");
       const same = o.accountTarget === "same";
       info.append(el("strong", same ? "顾客已选下单邮箱对应的账号"
         : o.accountTarget === "contact" ? "其他账号 · 请先联系顾客" : "待核对 · 请先联系顾客"),
         el("span", (same ? "办理账号　" : "联系邮箱　") + o.email));
-      if (!same && own && o.workState === "claimed") {
+      if (!same && own && o.workState === "claimed" && o.execution?.state !== "started") {
         const contact = el("button", "复制核对话术");
         contact.type = "button";
         contact.id = "copy-contact";
@@ -1103,21 +1629,16 @@ export function mountAdmin(root, options = {}) {
       (!o.fulfillment || o.fulfillment.claimState === "claimed")
     )
       action("开始人工办理", "confirmed", "接下此单，由你负责办理和交付？请先确认接单成功，再执行实际操作。");
-    if (o.stage === "processing" && !canWork(o, user) && user.role === "admin")
-      action("接管办理", "takeover", "已与原经办人核对进度且确认停止原操作？接管会转移办理权限，不会撤回已提交的充值。");
-    if (canWork(o, user)) {
-      if (o.fulfillment && o.workState !== "submitted")
-        action("记录渠道已提交", "submitted", "确认已在渠道提交这笔充值？仅记录办理进度，不会发起扣款或重新下单。");
-      if (o.fulfillment && o.workState !== "hold")
-        action("标记异常", "hold", "标记为异常待核实？订单仍由你跟进，客户看到的状态仍为办理中。");
-      action(
-        "确认已实际交付",
-        "done",
-        o.fulfillment
-          ? "请核对原渠道订单与实际会员权益。确认权益已到账、异常已解决？提交后客户将看到已完成。"
-          : "请核对实际交付结果。确认已完成本单服务？",
-      );
+    if (isJob(o) && !terminal(o)) {
+      const open = el("button", "转到充值台", "primary");
+      open.type = "button";
+      open.onclick = () => desk.choose(o.orderId);
+      actions.append(open);
     }
+    if (!o.fulfillment && o.stage === "processing" && !canWork(o, user) && user.role === "admin")
+      action("接管办理", "takeover", "已与原经办人核对进度且确认停止原操作？接管会转移办理权限，不会撤回已提交的充值。");
+    if (!o.fulfillment && canWork(o, user))
+      action("确认已实际交付","done","请核对实际交付结果。确认已完成本单服务？");
     detail.insertBefore(workPanel(o, actions), dl);
     if (o.fulfillment && (["paid", "processing", "done"].includes(o.stage))) {
       const more = el("details", undefined, "work-more");
@@ -1439,6 +1960,7 @@ export function mountAdmin(root, options = {}) {
     entry.setAttribute("aria-expanded", "false");
     q(".intro .tools").prepend(entry);
     const open = async () => {
+      desk?.view("pricing");
       panel.hidden = false;
       entry.setAttribute("aria-expanded", "true");
       if (!pricing) await loadPricing();
@@ -1448,6 +1970,7 @@ export function mountAdmin(root, options = {}) {
     collapse.type = "button";
     q(".pricing-heading").append(collapse);
     collapse.addEventListener("click", () => {
+      desk?.closePrices();
       panel.hidden = true;
       entry.setAttribute("aria-expanded", "false");
       entry.textContent = pricingDirty ? "定价与利润 · 未保存" : "定价与利润";

@@ -209,6 +209,7 @@ class ProgressTests(StoreFixture, unittest.TestCase):
             for table in ('fulfillments', 'regional_prices', 'membership_offers', 'payment_intents', 'portal_consultations', 'portal_order_owners', 'portal_sessions', 'portal_invites', 'portal_users', 'portal_contact', 'portal_audit'):
                 db.execute('DROP TABLE ' + table)
             db.execute('DROP TABLE order_progress')
+            db.execute('DROP TABLE IF EXISTS order_execution')
             db.execute('PRAGMA user_version=2')
             db.execute('CREATE TABLE order_progress (sentinel TEXT)')
             before = [tuple(row) for row in db.execute('SELECT * FROM orders')]
@@ -231,6 +232,7 @@ class ProgressTests(StoreFixture, unittest.TestCase):
             for table in ('fulfillments', 'regional_prices', 'membership_offers', 'payment_intents', 'portal_consultations', 'portal_order_owners', 'portal_sessions', 'portal_invites', 'portal_users', 'portal_contact', 'portal_audit'):
                 db.execute('DROP TABLE ' + table)
             db.execute('DROP TABLE order_progress')
+            db.execute('DROP TABLE IF EXISTS order_execution')
             db.execute('PRAGMA user_version=2')
             db.execute("UPDATE orders SET status='confirmed',price=73,receipt_price=29")
             db.execute("UPDATE catalog SET price=89 WHERE service='install'")
@@ -258,6 +260,7 @@ class ProgressTests(StoreFixture, unittest.TestCase):
                 db.execute('DROP TABLE ' + table)
             db.execute('DROP TABLE order_progress')
             db.execute("UPDATE orders SET status='done'")
+            db.execute('DROP TABLE IF EXISTS order_execution')
             db.execute('PRAGMA user_version=2')
         self.store = booking.Store(self.path)
         self.assertEqual(self.progress()['stage'], 'legacy_done')
